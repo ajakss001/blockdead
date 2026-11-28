@@ -195,7 +195,8 @@ export class GunState {
       return ev;
     }
     const wants = this.inst.mode === 'auto' ? inp.trigger : inp.pulled || this.queued;
-    if (wants && inp.canFire && this.cooldown <= 0) {
+    if (!inp.canFire) this.queued = false;
+    else if (wants && this.cooldown <= 0) {
       this.queued = false;
       this.fire(ev);
     }

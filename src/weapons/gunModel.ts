@@ -216,7 +216,7 @@ function buildCleanRifleMag(id: 'rifle_ak' | 'rifle_m4a1', roundsOut: Object3D[]
   const bodyMat = material(ak ? 'mag:ak:body' : 'mag:m4:body', ak ? 0x2f2926 : 0x26282a, null);
   const darkMat = material('mag:core', 0x151618, null);
   const ribMat = material('mag:rib', 0x1e2022, null);
-  const folMat = material('ammo:follower', 0xc96c2a, null, 0x241004);
+  const folMat = material('ammo:follower', 0x181a1c, null);
 
   if (ak) {
     // Upper straight neck inside receiver + feed lips collar.
@@ -253,7 +253,7 @@ function buildCleanRifleMag(id: 'rifle_ak' | 'rifle_m4a1', roundsOut: Object3D[]
       ammoGroup.add(r);
       roundsOut.push(r);
     }
-    const follower = new Mesh(box(0.019, 0.008, 0.046, [0, 0.001, 0]), folMat);
+    const follower = new Mesh(box(0.017, 0.005, 0.044, [0, 0, 0]), folMat);
     ammoGroup.add(follower);
     return { body: g, follower };
   }
@@ -281,7 +281,7 @@ function buildCleanRifleMag(id: 'rifle_ak' | 'rifle_m4a1', roundsOut: Object3D[]
     ammoGroup.add(r);
     roundsOut.push(r);
   }
-  const follower = new Mesh(box(0.018, 0.008, 0.044, [0, 0.001, 0]), folMat);
+  const follower = new Mesh(box(0.017, 0.005, 0.042, [0, 0, 0]), folMat);
   ammoGroup.add(follower);
   return { body: g, follower };
 }
@@ -330,6 +330,16 @@ export async function loadWeaponPart(id: string): Promise<{ geo: BufferGeometry;
   return { geo, map: textureOf(id) };
 }
 
+/** Loads both body and separable topRound sub-meshes of a split magazine GLB when present. */
+export async function loadWeaponParts(
+  id: string,
+): Promise<{ body: BufferGeometry; topRound?: BufferGeometry; map: Texture | null } | null> {
+  const geos = await loadFile(id);
+  const body = geos?.body ?? (geos ? Object.values(geos)[0] : null);
+  if (!body) return null;
+  return { body, topRound: geos?.topRound, map: textureOf(id) };
+}
+
 /** Shared textured/colored material matching weapon parts. */
 export function weaponPartMaterial(key: string, color: number, map: Texture | null): Material {
   return material(key, color, map);
@@ -359,6 +369,8 @@ export class GunModel {
   /** The model's own magazine (hidden under an extended one). */
   private magOwn: Group = new Group();
   private magExt: Object3D | null = null;
+  private magTopRound: Mesh | null = null;
+  private magExtTopRound: Mesh | null = null;
   private meshyMagLoaded = false;
   private hasExtMag = false;
   private loaded = false;
@@ -405,7 +417,7 @@ export class GunModel {
         this.magAmmoGroup.add(w);
         this.magRounds.push(w);
       }
-      this.magFollower = new Mesh(box(0.016, 0.007, 0.024, [0, 0.001, 0]), material('ammo:follower', 0xc96c2a, null, 0x241004));
+      this.magFollower = new Mesh(box(0.015, 0.005, 0.022, [0, 0, 0]), material('ammo:follower', 0x181a1c, null));
       this.magAmmoGroup.add(this.magFollower);
     }
     if (id === 'rifle_hunting') {
@@ -424,19 +436,22 @@ export class GunModel {
     void loadFile(id).then((geo) => geo && this.fillModel(geo));
     const magPartId = MAG_PART[id];
     if (magPartId) {
-      void loadWeaponPart(magPartId).then((part) => {
-        if (!part) return;
+      void loadWeaponParts(magPartId).then((parts) => {
+        if (!parts) return;
         this.magOwn.clear();
-        const matKey = `${magPartId}:${part.map ? 't' : 'c'}`;
+        const matKey = `${magPartId}:${parts.map ? 't' : 'c'}`;
         const fallbackCol = HINTS[id].magWell ? POLY : STEEL;
-        const mesh = new Mesh(part.geo, material(matKey, fallbackCol, part.map));
-        if (id === 'rifle_ak') mesh.position.y = 0.026;
-        else if (id === 'rifle_m4a1') mesh.position.y = 0.024;
-        if (HINTS[id].magWell) {
-          _magOutDir.set(...this.sockets.magOut).normalize();
-          mesh.quaternion.setFromUnitVectors(_downY, _magOutDir);
+        const mat = material(matKey, fallbackCol, parts.map);
+        const bodyMesh = new Mesh(parts.body, mat);
+        this.applyMagWellTransform(bodyMesh);
+        this.magOwn.add(bodyMesh);
+        if (parts.topRound) {
+          const topMesh = new Mesh(parts.topRound, mat);
+          this.applyMagWellTransform(topMesh);
+          this.magOwn.add(topMesh);
+          this.magTopRound = topMesh;
         }
-        this.magOwn.add(mesh);
+        this.syncMagAmmoOffset();
         this.meshyMagLoaded = true;
         this.refreshMagRounds();
         onTextureReady(magPartId, () => this.onChange?.());
@@ -471,9 +486,33 @@ export class GunModel {
     return n;
   }
 
-  /** Whether the empty follower plate is currently visible at the top of the magazine. */
+  /** Whether any top-round cartridge mesh (procedural or split GLB) is currently visible above the feed lips. */
+  get visibleTopRound(): boolean {
+    const procTop = !!this.magRounds[0]?.visible;
+    const meshTop = this.hasExtMag ? !!this.magExtTopRound?.visible : !!this.magTopRound?.visible;
+    return procTop || meshTop;
+  }
+
+  /** Whether the empty follower plate is currently visible inside the magazine. */
   get followerVisible(): boolean {
     return !!this.magFollower?.visible;
+  }
+
+  private applyMagWellTransform(obj: Object3D): void {
+    if (this.id === 'rifle_ak') obj.position.set(-0.005, 0.026, 0);
+    else if (this.id === 'rifle_m4a1') {
+      obj.position.set(-0.001, 0.028, 0.010);
+      obj.scale.set(1.22, 1.0, 1.24);
+    }
+    if (HINTS[this.id].magWell) {
+      _magOutDir.set(...this.sockets.magOut).normalize();
+      obj.quaternion.setFromUnitVectors(_downY, _magOutDir);
+    }
+  }
+
+  private syncMagAmmoOffset(): void {
+    if (this.id === 'rifle_ak') this.magAmmoGroup.position.set(-0.005, 0.026, 0);
+    else if (this.id === 'rifle_m4a1') this.magAmmoGroup.position.set(-0.001, 0.028, 0.010);
   }
 
   /** Update visible cartridges inside the magazine / internal hunting breech from live ammo count. */
@@ -486,23 +525,26 @@ export class GunModel {
 
   private refreshMagRounds(): void {
     const meshy = this.meshyMagLoaded || this.hasExtMag;
+    const empty = this.magCount <= 0;
     if (this.magRounds.length > 0) {
       const top0 = this.magRounds[0];
       const top1 = this.magRounds[1];
       if (top0) {
-        top0.visible = this.magCount >= 1;
+        top0.visible = !empty;
         // Let the sculpted brass cartridge in Meshy GLBs show through cleanly while keeping a recessed anchor.
         top0.scale.setScalar(meshy ? 0.35 : 1);
         top0.position.y = meshy ? -0.008 : 0.003;
       }
-      if (top1) top1.visible = !meshy && this.magCount >= 2;
+      if (top1) top1.visible = !meshy && !empty && this.magCount >= 2;
       const winSlots = Math.max(0, this.magRounds.length - 2);
-      const winCount = this.magCount <= 0 ? 0 : Math.ceil((Math.min(this.magCount, this.magCap) / this.magCap) * winSlots);
-      for (let i = 0; i < winSlots; i++) this.magRounds[i + 2].visible = !meshy && i < winCount;
+      const winCount = empty ? 0 : Math.ceil((Math.min(this.magCount, this.magCap) / this.magCap) * winSlots);
+      for (let i = 0; i < winSlots; i++) this.magRounds[i + 2].visible = !meshy && !empty && i < winCount;
     }
+    if (this.magTopRound) this.magTopRound.visible = !empty && !this.hasExtMag;
+    if (this.magExtTopRound) this.magExtTopRound.visible = !empty && this.hasExtMag;
     if (this.magFollower) {
-      this.magFollower.visible = this.magCount === 0;
-      this.magFollower.position.y = meshy ? -0.002 : 0.001;
+      this.magFollower.visible = empty;
+      this.magFollower.position.y = -0.014;
     }
   }
 
@@ -551,23 +593,25 @@ export class GunModel {
     else this.root.add(holder);
     if (id === 'mod_suppressor') holder.position.set(...s.muzzle);
     else if (id === 'mod_flashlight') holder.position.set(...s.light);
-    const fill = (geo: BufferGeometry, map: Texture | null, alignWell = false) => {
+    const fill = (geo: BufferGeometry, map: Texture | null, alignWell = false, topGeo?: BufferGeometry) => {
       holder.clear();
-      const mesh = new Mesh(geo, material(`${id}:${map ? 't' : 'c'}`, id === 'mod_flashlight' ? STEEL : POLY, map));
-      if (alignWell) {
-        if (id === 'mod_ext_mag_ak') mesh.position.y = 0.026;
-        else if (id === 'mod_ext_mag_m4') mesh.position.y = 0.024;
-        if (id.startsWith('mod_ext_mag') && HINTS[this.id].magWell) {
-          _magOutDir.set(...s.magOut).normalize();
-          mesh.quaternion.setFromUnitVectors(_downY, _magOutDir);
-        }
-      }
+      const mat = material(`${id}:${map ? 't' : 'c'}`, id === 'mod_flashlight' ? STEEL : POLY, map);
+      const mesh = new Mesh(geo, mat);
+      if (alignWell && id.startsWith('mod_ext_mag')) this.applyMagWellTransform(mesh);
       holder.add(mesh);
+      if (topGeo) {
+        const topMesh = new Mesh(topGeo, mat);
+        if (alignWell && id.startsWith('mod_ext_mag')) this.applyMagWellTransform(topMesh);
+        holder.add(topMesh);
+        this.magExtTopRound = topMesh;
+        this.syncMagAmmoOffset();
+        this.refreshMagRounds();
+      }
     };
     fill(id.startsWith('mod_ext_mag') ? magStandIn(this.id, s, true) : modStandIn(id), null, false);
     void loadFile(id).then((geo) => {
       if (!geo?.body) return;
-      fill(geo.body, textureOf(id), true);
+      fill(geo.body, textureOf(id), true, geo.topRound);
       onTextureReady(id, () => this.onChange?.());
       this.onChange?.();
     });

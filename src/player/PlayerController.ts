@@ -238,17 +238,29 @@ export class PlayerController {
       if (top > 0 && (jump || my > 0.3)) {
         const farX = this.position.x + fx * 1.05;
         const farZ = this.position.z + fz * 1.05;
+        const hitLow = world.rayHitDetail(this.position.x, top + 0.35, this.position.z, fx, 0, fz, 0.95, false);
+        const hitHigh = world.rayHitDetail(this.position.x, top + 0.95, this.position.z, fx, 0, fz, 0.95, false);
+        const farY = ground !== undefined ? ground(farX, farZ, top + 0.1) : top;
+        const stepX = this.position.x + fx * 0.6;
+        const stepZ = this.position.z + fz * 0.6;
+        const stepY = ground !== undefined ? ground(stepX, stepZ, top + 0.25) : top;
         const thinVault =
           ground !== undefined &&
-          ground(farX, farZ, top + 0.1) < top - 0.25 &&
+          farY < top - 0.25 &&
+          farY >= top - 2.2 &&
+          !hitLow &&
+          !hitHigh &&
           !world.rayHitDetail(this.position.x, top + 0.25, this.position.z, fx, 0, fz, 1.35, false) &&
           !world.rayHitDetail(this.position.x, top + 0.95, this.position.z, fx, 0, fz, 1.35, false);
-        this.mantleFrom.copy(this.position);
-        this.mantleTo.set(thinVault ? farX : this.position.x + fx * 0.6, top, thinVault ? farZ : this.position.z + fz * 0.6);
-        this.mantleT = 0;
-        this.crouched = world.ceilingAt(this.mantleTo.x, this.mantleTo.z, PLAYER_RADIUS * 0.9, top + 0.05) <= top + HEIGHT_STAND;
-        this.jumped = jump;
-        return;
+        const canStep = !hitLow && !hitHigh && (ground === undefined || stepY >= top - 0.65);
+        if (thinVault || canStep) {
+          this.mantleFrom.copy(this.position);
+          this.mantleTo.set(thinVault ? farX : stepX, top, thinVault ? farZ : stepZ);
+          this.mantleT = 0;
+          this.crouched = world.ceilingAt(this.mantleTo.x, this.mantleTo.z, PLAYER_RADIUS * 0.9, top + 0.05) <= top + HEIGHT_STAND;
+          this.jumped = jump;
+          return;
+        }
       }
     }
     if (jump && !this.airborne && this.canJump && this.jumpFactor > 0 && !this.crouched) {

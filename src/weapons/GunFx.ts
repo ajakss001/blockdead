@@ -184,6 +184,9 @@ export class GunFx {
   readonly flash: Sprite;
   readonly light = new PointLight(0xffc890, 0, 9, 2);
   private flashFrames = 0;
+  private flashT = 0;
+  private blastLightT = 0;
+  private blastLightPeak = 0;
   private prewarming = false;
   private readonly cases: Body[] = makePool(CASES);
   private readonly mags: Body[] = makePool(MAGS);
@@ -397,6 +400,7 @@ export class GunFx {
 
   muzzleFlash(muzzleWorld: Vector3, big = 1): void {
     this.flashFrames = 1;
+    this.flashT = 0.045;
     this.flash.visible = true;
     this.flash.material.rotation = Math.random() * Math.PI * 2;
     const s = (0.08 + Math.random() * 0.05) * big;
@@ -405,10 +409,23 @@ export class GunFx {
     this.light.intensity = 2.2 * big;
   }
 
-  noFlash(): void {
+  /** World explosion flash: illuminates the blast site with the point light without touching the gun's viewmodel muzzle sprite. */
+  blastFlash(at: Vector3, radius = 8): void {
+    this.blastLightT = 0.085;
+    this.blastLightPeak = Math.min(8, Math.max(4, radius));
+    this.light.position.copy(at);
+    this.light.intensity = Math.max(this.light.intensity, this.blastLightPeak);
+  }
+
+  clearMuzzleFlash(): void {
     this.flashFrames = 0;
+    this.flashT = 0;
     if (!this.prewarming) this.flash.visible = false;
-    this.light.intensity = 0;
+    if (this.blastLightT <= 0) this.light.intensity = 0;
+  }
+
+  noFlash(): void {
+    this.clearMuzzleFlash();
   }
 
   eject(at: Vector3, right: Vector3, up: Vector3, shell: boolean): void {
@@ -440,11 +457,22 @@ export class GunFx {
   }
 
   update(dt: number): void {
+    if (this.blastLightT > 0 && dt > 0) {
+      this.blastLightT = Math.max(0, this.blastLightT - dt);
+    }
     if (!this.prewarming) {
-      if (this.flashFrames > 0) this.flashFrames--;
-      else if (this.flash.visible || this.light.intensity > 0) {
-        this.flash.visible = false;
-        this.light.intensity = 0;
+      if (this.flashFrames > 0 && this.flashT > 0) {
+        this.flashFrames--;
+        if (dt > 0) this.flashT = Math.max(0, this.flashT - dt);
+      } else {
+        this.flashFrames = 0;
+        this.flashT = 0;
+        if (this.flash.visible) this.flash.visible = false;
+        if (this.blastLightT > 0) {
+          this.light.intensity = this.blastLightPeak * (this.blastLightT / 0.085);
+        } else if (this.light.intensity > 0) {
+          this.light.intensity = 0;
+        }
       }
     }
     if (dt <= 0) return;

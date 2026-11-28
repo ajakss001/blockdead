@@ -6,6 +6,8 @@ export interface SaveSummary {
   day: number;
   time: string;
   kills: number;
+  zombieKills?: number;
+  banditKills?: number;
   health: number;
 }
 

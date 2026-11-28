@@ -75,12 +75,12 @@ export class CollisionWorld implements ColliderSink {
     return this.liveCount;
   }
 
-  addBox(minX: number, minZ: number, maxX: number, maxZ: number, minY = ANY_Y_MIN, maxY = ANY_Y_MAX, glass = false, door = false, bodyOnly = false): void {
+  addBox(minX: number, minZ: number, maxX: number, maxZ: number, minY = ANY_Y_MIN, maxY = ANY_Y_MAX, glass = false, door = false, bodyOnly = false, rayOnly = false): void {
     let x0 = minX;
     let z0 = minZ;
     let x1 = maxX;
     let z1 = maxZ;
-    if (maxY - minY >= 1.5) {
+    if (maxY - minY >= 1.5 && !glass) {
       const sx = x1 - x0;
       const sz = z1 - z0;
       if (sx < MIN_WALL_THICKNESS && sz >= 0.4) {
@@ -93,7 +93,7 @@ export class CollisionWorld implements ColliderSink {
         z1 = cz + MIN_WALL_THICKNESS * 0.5;
       }
     }
-    this.insert({ minX: x0, minZ: z0, maxX: x1, maxZ: z1, minY, maxY, owner: this.owner, glass, door, bodyOnly, obb: null });
+    this.insert({ minX: x0, minZ: z0, maxX: x1, maxZ: z1, minY, maxY, owner: this.owner, glass, door, bodyOnly, rayOnly, obb: null });
   }
 
   addOrientedBox(cx: number, cz: number, hx: number, hz: number, yaw: number, minY = ANY_Y_MIN, maxY = ANY_Y_MAX, glass = false, door = false, rayOnly = false, bodyOnly = false): void {

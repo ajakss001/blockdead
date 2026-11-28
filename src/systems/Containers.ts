@@ -1,5 +1,6 @@
-import { ensureStackUid, type ItemId, type ItemStack } from '../data/items';
+import { ensureStackUid, ITEMS, type ItemId, type ItemStack } from '../data/items';
 import { type ContainerType, LOOT, rollLoot } from '../data/loot';
+import { isGun, type ModId } from '../weapons/guns';
 import type { Zone } from '../world/gen/layout';
 import type { SearchBox } from '../world/gen/pieces';
 
@@ -294,17 +295,35 @@ export class Containers {
     }
   }
 
-  serialize(): [number, [ItemId, number, number?, number?][]][] {
+  serialize(): [number, [ItemId, number, number?, number?, ModId[]?][]][] {
     return [...this.opened].map(([id, items]) => [
       id,
-      items.map((s) => (s.tint !== undefined ? [s.id, s.count, s.dirt ?? 0, s.tint] : s.dirt !== undefined ? [s.id, s.count, s.dirt] : [s.id, s.count]) as [ItemId, number, number?, number?]),
+      items.map(
+        (s) =>
+          (s.mods?.length
+            ? [s.id, s.count, s.dirt ?? 0, s.tint, [...s.mods]]
+            : s.tint !== undefined
+              ? [s.id, s.count, s.dirt ?? 0, s.tint]
+              : s.dirt !== undefined
+                ? [s.id, s.count, s.dirt]
+                : [s.id, s.count]) as [ItemId, number, number?, number?, ModId[]?],
+      ),
     ]);
   }
 
-  restore(data: [number, [ItemId, number, number?, number?][]][]): void {
+  restore(data: [number, [ItemId, number, number?, number?, ModId[]?][]][]): void {
     this.opened.clear();
     for (const [id, items] of data) {
-      this.opened.set(id, items.map(([item, count, dirt, tint]) => ({ id: item, count, ...(dirt !== undefined ? { dirt } : {}), ...(tint !== undefined ? { tint } : {}) })));
+      this.opened.set(
+        id,
+        items.map(([item, count, dirt, tint, mods]) => ({
+          id: item,
+          count,
+          ...(dirt !== undefined ? { dirt } : {}),
+          ...(tint !== null && tint !== undefined ? { tint } : {}),
+          ...(mods?.length ? { mods: [...mods] } : {}),
+        })),
+      );
     }
   }
 
@@ -329,4 +348,78 @@ export class Containers {
       this.addLoose(ref, [], JSON.parse(JSON.stringify(corpse)) as CorpseData);
     }
   }
+}
+
+function corpseItemValue(id: ItemId, mods?: readonly ModId[]): number {
+  if (isGun(id)) return 100 + (mods?.length ?? 0) * 15;
+  if (id.startsWith('mod_')) return 75;
+  const def = ITEMS[id];
+  if (!def) return 10;
+  if (def.wear?.stats.bite) return 60 + def.wear.stats.bite * 20;
+  if (def.kind === 'medical') return 55;
+  if (def.kind === 'ammo') return 50;
+  if (def.wear?.pack) return 45;
+  if (def.kind === 'weapon' || def.equip) return 40;
+  if (def.kind === 'food' || def.kind === 'drink') return 25;
+  return 15;
+}
+
+/**
+ * Hourly marauder scavenging on lying player corpses:
+ * each elapsed in-game hour removes random 0-40% of remaining items, prioritizing high-value gear first.
+ */
+export function applyCorpseMarauderDecay(corpse: CorpseData, hoursElapsed: number, rng = Math.random): number {
+  const wholeHours = Math.min(48, Math.max(0, Math.floor(hoursElapsed)));
+  if (wholeHours <= 0) return 0;
+  let removed = 0;
+  for (let h = 0; h < wholeHours; h++) {
+    type Candidate =
+      | { kind: 'slot'; key: CorpseSlotKey; val: number; tie: number }
+      | { kind: 'zone'; zone: CorpseZone; idx: number; val: number; tie: number };
+    const candidates: Candidate[] = [];
+    for (const key of Object.keys(corpse.slots) as CorpseSlotKey[]) {
+      const st = corpse.slots[key];
+      if (!st) continue;
+      candidates.push({ kind: 'slot', key, val: corpseItemValue(st.id, st.mods), tie: rng() });
+    }
+    const zones: [CorpseZone, ItemStack[]][] = [
+      ['pockets', corpse.pockets],
+      ['rig', corpse.rig],
+      ['backpack', corpse.backpack],
+    ];
+    for (const [zone, list] of zones) {
+      for (let i = 0; i < list.length; i++) {
+        const st = list[i];
+        candidates.push({ kind: 'zone', zone, idx: i, val: corpseItemValue(st.id, st.mods), tie: rng() });
+      }
+    }
+    const total = candidates.length;
+    if (total === 0) break;
+    const frac = Math.min(0.4, Math.max(0, rng() * 0.4));
+    const dropCount = Math.min(total, Math.floor(total * 0.4 + 1e-6), Math.max(0, Math.round(total * frac)));
+    if (dropCount === 0) continue;
+    candidates.sort((a, b) => (b.val !== a.val ? b.val - a.val : b.tie - a.tie));
+    const picked = candidates.slice(0, dropCount);
+    const zoneRemovals: Record<CorpseZone, number[]> = { pockets: [], rig: [], backpack: [] };
+    for (const p of picked) {
+      if (p.kind === 'slot') {
+        delete corpse.slots[p.key];
+        removed++;
+      } else {
+        zoneRemovals[p.zone].push(p.idx);
+      }
+    }
+    for (const [zone, idxs] of Object.entries(zoneRemovals) as [CorpseZone, number[]][]) {
+      if (!idxs.length) continue;
+      idxs.sort((a, b) => b - a);
+      const list = zone === 'pockets' ? corpse.pockets : zone === 'rig' ? corpse.rig : corpse.backpack;
+      for (const idx of idxs) {
+        if (idx >= 0 && idx < list.length) {
+          list.splice(idx, 1);
+          removed++;
+        }
+      }
+    }
+  }
+  return removed;
 }

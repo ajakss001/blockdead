@@ -1,5 +1,6 @@
 import { registerDataLocalizer, tr } from '../core/i18n';
 import type { ClassId, ClassMods } from '../data/classes';
+import type { FactionId } from './Bandits';
 
 /*
  * Skills grow by doing (Zomboid): every blow, sprint, search, dressing, plank gives experience to its skill;
@@ -89,12 +90,15 @@ export interface MetaData {
   deaths: number;
   /** Longest life, in-game minutes. */
   bestLife: number;
-  /** Zombies killed by every survivor of this world. */
+  /** Total kills across all survivors of this world. */
   kills: number;
+  zombieKills?: number;
+  banditKills?: number;
+  banditKillsByFaction?: Partial<Record<FactionId, number>>;
 }
 
 export function emptyMeta(): MetaData {
-  return { legacy: {}, deaths: 0, bestLife: 0, kills: 0 };
+  return { legacy: {}, deaths: 0, bestLife: 0, kills: 0, zombieKills: 0, banditKills: 0, banditKillsByFaction: {} };
 }
 
 export class Skills {
@@ -102,8 +106,11 @@ export class Skills {
   private learn = 1;
   /** Learning speed from the traits (Тугодум / Быстро учится). */
   learnMul = 1;
-  /** Zombies this survivor killed. */
+  /** Total kills (zombies + bandits) by this survivor. */
   kills = 0;
+  zombieKills = 0;
+  banditKills = 0;
+  banditKillsByFaction: Partial<Record<FactionId, number>> = {};
   /** Level reached (for the toast). */
   onLevel: ((s: SkillDef, level: number) => void) | null = null;
   /** Bumped on every change (the panel redraws). */
@@ -113,6 +120,9 @@ export class Skills {
   start(classId: ClassId, legacy: SkillXp): void {
     this.xp = {};
     this.kills = 0;
+    this.zombieKills = 0;
+    this.banditKills = 0;
+    this.banditKillsByFaction = {};
     const cls = CLASS_SKILLS[classId] ?? {};
     for (const s of SKILLS) {
       const v = xpFor(cls[s.id] ?? 0) + (legacy[s.id] ?? 0);
@@ -190,9 +200,17 @@ export class Skills {
     return out;
   }
 
-  restore(xp: SkillXp | undefined, classId: ClassId, kills = 0): void {
+  restore(
+    xp: SkillXp | undefined,
+    classId: ClassId,
+    kills = 0,
+    counts?: { zombieKills?: number; banditKills?: number; banditKillsByFaction?: Partial<Record<FactionId, number>> },
+  ): void {
     this.xp = { ...(xp ?? {}) };
-    this.kills = kills;
+    this.zombieKills = counts?.zombieKills ?? Math.max(0, kills - (counts?.banditKills ?? 0));
+    this.banditKills = counts?.banditKills ?? 0;
+    this.banditKillsByFaction = { ...(counts?.banditKillsByFaction ?? {}) };
+    this.kills = this.zombieKills + this.banditKills;
     this.setClass(classId);
     this.version++;
   }

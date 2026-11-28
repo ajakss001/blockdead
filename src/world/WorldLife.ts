@@ -110,6 +110,7 @@ export class WorldLife {
   private glassDecalCursor = 0;
   /** Lit rooms of the loaded interiors: x, y (lamp), z, flicker mode, phase. */
   private readonly rooms: number[] = [];
+  private readonly brokenWindows: number[] = [];
   /** A few real point lights (quality preset) given to the nearest lit rooms. */
   private lights: PointLight[] = [];
   private readonly searchLights: SpotLight[] = [];
@@ -473,6 +474,24 @@ export class WorldLife {
     if (this.sets.delete(key)) this.dirty = true;
   }
 
+  /** Extinguish lit facade window glow near a shattered 3D window pane. */
+  extinguishWindowNear(x: number, y: number, z: number, radius = 0.85): void {
+    this.brokenWindows.push(x, y, z);
+    const r2 = radius * radius;
+    for (const spots of this.sets.values()) {
+      for (let i = 0; i + LIFE_STRIDE <= spots.length; i += LIFE_STRIDE) {
+        if (spots[i] !== LIFE.window) continue;
+        const dx = spots[i + 1] - x;
+        const dy = Math.abs(spots[i + 2] - y);
+        const dz = spots[i + 3] - z;
+        if (dx * dx + dz * dz <= r2 && dy <= 1.25) {
+          this.dirty = true;
+          return;
+        }
+      }
+    }
+  }
+
   /** Frame update. `player`: feet position; `outdoors`: not under a roof; `street`: an urban zone. */
   update(dt: number, camera: Camera, player: Vector3, outdoors: boolean, street: boolean, paused: boolean): void {
     if (this.dirty) this.rebuild();
@@ -756,6 +775,17 @@ export class WorldLife {
         if (!this.powerOn && (((kind === LIFE.window || kind === LIFE.room) && seed > 0.5) || kind === LIFE.lamp || kind === LIFE.tv)) continue;
         if (kind === LIFE.window && g < GLOW_CAP) {
           if (inside.has(tag)) continue;
+          let shattered = false;
+          for (let b = 0; b + 2 < this.brokenWindows.length; b += 3) {
+            const dx = x - this.brokenWindows[b];
+            const dy = Math.abs(y - this.brokenWindows[b + 1]);
+            const dz = z - this.brokenWindows[b + 2];
+            if (dx * dx + dz * dz <= 0.7225 && dy <= 1.25) {
+              shattered = true;
+              break;
+            }
+          }
+          if (shattered) continue;
           // All windows of one room share the flicker phase (seed from the room's tag).
           _m.compose(_p.set(x, y, z), _q.setFromAxisAngle(_y, yaw), _s.set(w, h, 1));
           glow(0, (tag % 997) / 997, seed, 0.9);

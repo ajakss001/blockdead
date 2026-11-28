@@ -148,24 +148,24 @@ export const GUN_TUNED: Partial<Record<GunId, Partial<GunPoses>>> = {
     sprint: {
       at: [
         0.08,
-        -0.26,
+        -0.16,
         -0.22
       ],
       turn: [
-        -0.4,
+        -0.35,
         0.5,
         -0.25
       ]
     },
     wall: {
       at: [
-        0.215,
-        -0.265,
+        0.16,
+        -0.145,
         -0.124
       ],
       turn: [
-        0.4,
-        -0.425,
+        0.65,
+        -0.25,
         0.035
       ]
     },
@@ -281,25 +281,25 @@ export const GUN_TUNED: Partial<Record<GunId, Partial<GunPoses>>> = {
     sprint: {
       at: [
         -0.01,
-        -0.26,
+        -0.16,
         -0.25
       ],
       turn: [
-        -0.4,
+        -0.35,
         0.5,
         -0.4
       ]
     },
     wall: {
       at: [
-        0.125,
-        -0.295,
+        0.12,
+        -0.145,
         -0.128
       ],
       turn: [
-        0.55,
-        -0.35,
-        -0.3
+        0.68,
+        -0.22,
+        -0.2
       ]
     },
     reload: {
@@ -414,11 +414,11 @@ export const GUN_TUNED: Partial<Record<GunId, Partial<GunPoses>>> = {
     sprint: {
       at: [
         0.134,
-        -0.215,
+        -0.155,
         -0.34
       ],
       turn: [
-        -1.463,
+        -0.45,
         1.108,
         0.105
       ]
@@ -559,13 +559,13 @@ export const GUN_TUNED: Partial<Record<GunId, Partial<GunPoses>>> = {
     wall: {
       at: [
         0.123,
-        -0.161,
-        0.006
+        -0.13,
+        -0.04
       ],
       turn: [
-        1.611,
-        -0.243,
-        -2.464
+        1.1,
+        -0.2,
+        -1.2
       ]
     },
     reload: {
@@ -680,23 +680,23 @@ export const GUN_TUNED: Partial<Record<GunId, Partial<GunPoses>>> = {
     sprint: {
       at: [
         0.08,
-        -0.26,
+        -0.16,
         -0.22
       ],
       turn: [
-        -0.4,
+        -0.35,
         0.5,
         -0.25
       ]
     },
     wall: {
       at: [
-        0.176,
-        -0.283,
+        0.14,
+        -0.145,
         -0.096
       ],
       turn: [
-        0.32,
+        0.65,
         0.112,
         0.12
       ]
@@ -813,20 +813,20 @@ export const GUN_TUNED: Partial<Record<GunId, Partial<GunPoses>>> = {
     sprint: {
       at: [
         0.08,
-        -0.17,
+        -0.15,
         -0.175
       ],
       turn: [
-        -0.625,
+        -0.45,
         0.35,
         -0.1
       ]
     },
     wall: {
       at: [
-        -0.055,
-        -0.245,
-        -0.065
+        0.06,
+        -0.135,
+        -0.095
       ],
       turn: [
         0.85,

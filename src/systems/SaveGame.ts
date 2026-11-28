@@ -1,11 +1,13 @@
 import type { CostumeId } from '../characters/assets';
 import type { MapSave } from './MapMemory';
 import type { Placed } from './Base';
-import { type GearId, type ItemId, type ItemStack, migrateItems } from '../data/items';
+import { type GearId, type ItemId, type ItemStack, migrateItems, type WearSlot } from '../data/items';
+import type { ModId } from '../weapons/guns';
 import type { ModelKind } from '../zombies/stats';
 import type { ContainerRef, CorpseData } from './Containers';
 import type { Appearance } from '../player/appearance';
-import type { InventoryData } from './Inventory';
+import type { FactionId } from './Bandits';
+import type { InventoryData, Worn } from './Inventory';
 import type { IPlatform } from '../platform/IPlatform';
 import type { SurvivalState } from './Survival';
 import type { MetaData, SkillXp } from './Skills';
@@ -15,6 +17,23 @@ import type { TripwireSave } from './Tripwires';
 import type { CarSave } from './Vehicles';
 
 const VERSION = 1;
+
+/** Persistent lying corpse record of a fallen player survivor. */
+export interface PlayerCorpseRecord {
+  id: number;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  look: Appearance;
+  classId: string;
+  worn: Worn;
+  wornTint?: Partial<Record<WearSlot, number>>;
+  hand?: ItemId | null;
+  handMods?: ModId[];
+  diedAt: number;
+  lastDecayAt: number;
+}
 
 export interface SaveV1 {
   v: 1;
@@ -29,14 +48,20 @@ export interface SaveV1 {
   /** In-game minutes since the first midnight (older saves: none → start of the night). */
   clock?: number;
   /** Touched containers only; untouched ones are re-rolled from the seed. */
-  containers: [number, [ItemId, number, number?, number?][]][];
+  containers: [number, [ItemId, number, number?, number?, ModId[]?][]][];
+  /** Persistent shattered window keys (world cm coords) so windows never respawn. */
+  brokenWindows?: string[];
   /** Weapons lying about that the player picked up (weapons/GroundWeapons keys). */
   ground?: number[];
-  /** The survivor died: the next start is a new character (the world, twins and bodies stay). */
+  /** The survivor died: the next start is a new character (the world, corpses and bodies stay). */
   dead?: boolean;
-  /** Dead survivors walking, and the bodies of those killed again (their things inside). */
+  /** Legacy twin records (no longer spawned on new deaths). */
   twins?: TwinRecord[];
   bodies?: ContainerRef[];
+  /** Persistent fallen player corpses that remain lying where they died with loot decay over time. */
+  playerCorpses?: PlayerCorpseRecord[];
+  /** Last death position and time for the map marker. */
+  lastDeath?: { x: number; y: number; z: number; at: number };
   /** In-game minute this survivor started (for "survived …"). */
   bornAt?: number;
   /** Boards the player nailed across doors: hinge key, count, side. */
@@ -48,6 +73,9 @@ export interface SaveV1 {
   /** This survivor's experience per skill and their kills. */
   skills?: SkillXp;
   kills?: number;
+  zombieKills?: number;
+  banditKills?: number;
+  banditKillsByFaction?: Partial<Record<FactionId, number>>;
   /** What outlives the survivors of this world: the legacy of skills, deaths, the longest life, kills. */
   meta?: MetaData;
   /** What the survivor has seen of the map, and their marks. */

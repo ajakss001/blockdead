@@ -261,8 +261,8 @@ export async function main(): Promise<number> {
           checkedEmpty = true;
           const gm = vm.gunModel!;
           check(
-            gm.visibleMagRounds === 0 && gm.followerVisible,
-            `${id} checkMag (empty): 0 rounds & follower visible (rounds=${gm.visibleMagRounds}, follower=${gm.followerVisible})`,
+            gm.visibleMagRounds === 0 && gm.followerVisible && !gm.visibleTopRound,
+            `${id} checkMag (empty): 0 rounds, dark follower & hidden topRound (rounds=${gm.visibleMagRounds}, follower=${gm.followerVisible}, topRound=${gm.visibleTopRound})`,
           );
         }
       }

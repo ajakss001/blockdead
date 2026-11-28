@@ -2005,7 +2005,8 @@ export class Bandits {
     return false;
   }
 
-  blastDamage(at: Vector3, radius: number, maxDmg: number): void {
+  blastDamage(at: Vector3, radius: number, maxDmg: number): FactionId[] {
+    const killed: FactionId[] = [];
     for (const b of this.list) {
       if (b.state === 'dead') continue;
       const d = Math.hypot(b.pos.x - at.x, b.pos.y + 1 - at.y, b.pos.z - at.z);
@@ -2016,13 +2017,15 @@ export class Bandits {
       const wall = this.w.rayHit(at.x, at.y, at.z, _v1.x, _v1.y, _v1.z, len);
       if (wall >= 0 && wall < len - 0.3) continue;
       const k = 1 - d / radius;
-      this.hit(b, maxDmg * k * k + 25 * k, at.x, at.z, false);
+      if (this.hit(b, maxDmg * k * k + 25 * k, at.x, at.z, false)) killed.push(b.faction);
     }
+    return killed;
   }
 
-  ramByCar(cx: number, cz: number, carVx: number, carVz: number, radius = 1.45): void {
+  ramByCar(cx: number, cz: number, carVx: number, carVz: number, radius = 1.45): FactionId[] {
+    const killed: FactionId[] = [];
     const speed = Math.hypot(carVx, carVz);
-    if (speed < 2.4) return;
+    if (speed < 2.4) return killed;
     for (const b of this.list) {
       if (b.state === 'dead') continue;
       const dx = b.pos.x - cx;
@@ -2034,8 +2037,9 @@ export class Bandits {
       this.stepBandit(b, nx, nz, 1.3);
       const dmg = speed * 12;
       sfx.strike('blunt', b.pos, false, b.hp <= dmg);
-      this.hit(b, dmg, cx, cz, false);
+      if (this.hit(b, dmg, cx, cz, false)) killed.push(b.faction);
     }
+    return killed;
   }
 
   dispose(): void {

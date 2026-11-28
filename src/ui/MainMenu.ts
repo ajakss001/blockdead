@@ -236,8 +236,8 @@ export class MainMenu {
         ru: 'ПРОДОЛЖИТЬ',
         en: 'CONTINUE',
         sub: tr(
-          `День ${summary.day} · ${summary.time} · HP ${summary.health}% · Убито: ${summary.kills}`,
-          `Day ${summary.day} · ${summary.time} · HP ${summary.health}% · Kills: ${summary.kills}`,
+          `День ${summary.day} · ${summary.time} · HP ${summary.health}% · Зомби: ${summary.zombieKills ?? summary.kills}, Бандиты: ${summary.banditKills ?? 0}`,
+          `Day ${summary.day} · ${summary.time} · HP ${summary.health}% · Zombies: ${summary.zombieKills ?? summary.kills}, Bandits: ${summary.banditKills ?? 0}`,
         ),
         action: () => {
           this.close(true);

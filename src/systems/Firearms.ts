@@ -10,7 +10,7 @@ import { capacityOf, damageOf, falloff, GUNS, type GunId, isGun, noiseOf } from 
 import { type AmmoSource, type GunEvent, type GunInput, GunState } from '../weapons/gunState';
 import type { Inventory } from './Inventory';
 import { applyZonalArmor, type HitZone } from './Armor';
-import type { Bandit, BanditHit } from './Bandits';
+import type { Bandit, BanditHit, FactionId } from './Bandits';
 import type { HitResult, ZombieSim } from './zombies';
 import type { RayHitDetail } from '../world/CollisionWorld';
 import type { DoorBulletResult } from '../world/Doors';
@@ -75,15 +75,15 @@ export interface FirearmsWorld {
   place(): EchoPlace;
   /** Surface under the shooter's feet for shell casing drop sound. */
   surfaceAt?(): StepSurface;
-  /** A zombie hit (skills, kills count). */
-  onHit?(killed: boolean, head: boolean): void;
+  /** A zombie or bandit hit (skills, kills count). */
+  onHit?(killed: boolean, head: boolean, target?: 'zombie' | 'bandit', faction?: FactionId): void;
   /** Fired as soon as the player begins a reload sequence so nearby bots can push. */
   onReloadStart?(): void;
   /** Hostile survivor bots. */
   bandits?: {
     hitTest(o: Vector3, d: Vector3, max: number, slack?: number): BanditHit | null;
     hit(bot: Bandit, dmg: number, fromX: number, fromZ: number, head: boolean, zone?: HitZone): boolean;
-    blastDamage?(at: Vector3, radius: number, maxDmg: number): void;
+    blastDamage?(at: Vector3, radius: number, maxDmg: number): FactionId[] | void;
   };
 }
 
@@ -323,9 +323,10 @@ export class Firearms {
     }
     const pulled = input.consumePressed('attack');
     const trigger = input.isHeld('attack');
-    const canFire = !busy && !c.sprinting && vm.gunView.wall < 0.5;
+    const minWall = g.cls === 'pistol' ? 0.52 : 0.72;
+    const canFire = !busy && !c.sprinting && vm.gunView.wall < 0.5 && this.wallDist > minWall;
     const inp: GunInput = {
-      trigger: trigger && !busy,
+      trigger: trigger && canFire,
       pulled: pulled && !busy,
       reload: reload && !busy,
       mode: input.consumePressed('fireMode') && !busy,
@@ -373,11 +374,18 @@ export class Firearms {
 
   render(gameDt: number): void {
     this.fx.update(gameDt);
-    // The flash sprite rides on the muzzle of the gun in hand.
+    // The flash sprite rides on the muzzle of the gun in hand, and is cleared whenever no unsuppressed gun is active.
     const gm = this.w.player.viewmodel.gunModel;
     const f = this.fx.flash;
-    if (gm && f.parent !== gm.root) gm.root.add(f);
-    if (gm) gm.muzzle(f.position).z -= 0.03;
+    if (!gm) {
+      this.fx.clearMuzzleFlash();
+      return;
+    }
+    if (f.parent !== gm.root) gm.root.add(f);
+    gm.muzzle(f.position).z -= 0.03;
+    if (this.w.player.viewmodel.gunView.mods.includes('mod_suppressor')) {
+      this.fx.clearMuzzleFlash();
+    }
   }
 
   /** The HUD's view of the gun in hand, or null. */
@@ -722,7 +730,7 @@ export class Firearms {
       sfx.hitMarker(res.head || stealthCrit > 1);
       this.shotHitMarked = true;
     }
-    this.w.onHit?.(killed, res.head);
+    this.w.onHit?.(killed, res.head, 'bandit', res.bot.faction);
   }
 
   private hitZombie(id: GunId, mods: readonly never[], res: HitResult, o: Vector3, dmgMul = 1, distOverride?: number): void {
@@ -743,7 +751,7 @@ export class Firearms {
       sfx.hitMarker(res.head);
       this.shotHitMarked = true;
     }
-    this.w.onHit?.(killed, res.head);
+    this.w.onHit?.(killed, res.head, 'zombie');
   }
 
   /** Scraps of cloth torn off by a hit: dark specks falling. */
@@ -932,7 +940,7 @@ export class Firearms {
       sfx.strike('blunt', bHit.point, bHit.head, killed);
       this.w.particles.burst(bHit.point, 6, 0.6);
       this.w.player.viewmodel.recoil();
-      this.w.onHit?.(killed, bHit.head);
+      this.w.onHit?.(killed, bHit.head, 'bandit', bHit.bot.faction);
       return;
     }
     if (!res) {
@@ -950,10 +958,10 @@ export class Firearms {
     const killed = this.w.zombies.hit(res.zombie, dmg, o.x, o.z, res.head, res.point);
     // Pushed further back than a blow does.
     res.zombie.pos.addScaledVector(_p2.set(d.x, 0, d.z).normalize(), 0.45);
-    sfx.strike('blunt', res.point, res.head, killed);
+        sfx.strike('blunt', res.point, res.head, killed);
     this.w.particles.burst(res.point, 6, 0.6);
     this.w.player.viewmodel.recoil();
-    this.w.onHit?.(killed, res.head);
+    this.w.onHit?.(killed, res.head, 'zombie');
   }
 
   /** The RPG's rocket leaves the tube. */
@@ -997,7 +1005,7 @@ export class Firearms {
       shrapnel: spec?.shrapnel ?? 24,
     };
     sfx.explosion(at);
-    this.fx.muzzleFlash(at, 4);
+    this.fx.blastFlash(at, b.radius);
     const pt = this.w.particles;
     pt.burst(at, 30, 3);
     pt.sparks(at.x, at.y, at.z, 24);
@@ -1035,9 +1043,12 @@ export class Firearms {
       const wall = this.w.rayHit(at, _d, len);
       if (wall >= 0 && wall < len - 0.3) continue;
       const k = 1 - d / b.radius;
-      this.w.zombies.hit(z, b.damage * k * k + 20 * k, at.x, at.z, false, _p.clone(), 1 + b.impulse * k * 0.25);
+      if (this.w.zombies.hit(z, b.damage * k * k + 20 * k, at.x, at.z, false, _p.clone(), 1 + b.impulse * k * 0.25)) {
+        this.w.onHit?.(true, false, 'zombie');
+      }
     }
-    this.w.bandits?.blastDamage?.(at, b.radius, b.damage);
+    const blastKilled = this.w.bandits?.blastDamage?.(at, b.radius, b.damage);
+    if (blastKilled) for (const fac of blastKilled) this.w.onHit?.(true, false, 'bandit', fac);
     const eye = this.w.camera.getWorldPosition(_o);
     const pd = eye.distanceTo(at);
     if (pd < b.radius) {

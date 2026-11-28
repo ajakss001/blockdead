@@ -57,7 +57,8 @@ import { type CharacterChoice, CharacterEditor, choiceTint, choiceWorn } from '.
 import { Player } from '../player/Player';
 import { Firearms } from '../systems/Firearms';
 import { applyZonalArmor } from '../systems/Armor';
-import { BANDIT_BODY_ID, Bandits } from '../systems/Bandits';
+import { CharacterFigure } from '../player/CharacterFigure';
+import { BANDIT_BODY_ID, Bandits, type FactionId } from '../systems/Bandits';
 import { GunHud } from '../ui/GunHud';
 import { isGun } from '../weapons/guns';
 import type { EchoPlace } from '../audio/Sound';
@@ -69,12 +70,12 @@ import { worldMaterials } from '../render/look/worldMaterials';
 import { buildWeapon, weaponHighlightMaterial, weaponMesh } from '../weapons/buildWeapon';
 import { airTemperature, Clock, feltTemperature, Shelters } from '../systems/Climate';
 import { dirtSteps, soilClothes } from '../systems/Dirt';
-import { Containers } from '../systems/Containers';
+import { applyCorpseMarauderDecay, Containers, type ContainerRef, type CorpseData, type CorpseSlotKey } from '../systems/Containers';
 import { weaponOf } from '../weapons/config';
 import { GroundWeapons } from '../weapons/GroundWeapons';
 import { Interaction } from '../systems/Interaction';
 import { Inventory, type InventoryData } from '../systems/Inventory';
-import { SaveGame } from '../systems/SaveGame';
+import { type PlayerCorpseRecord, SaveGame, type TwinRecord } from '../systems/SaveGame';
 import { StorySystem } from '../systems/Story';
 import { HELI_OWNER, Helicopter } from '../systems/Helicopter';
 import { HeliCockpit } from '../systems/HeliCockpit';
@@ -87,7 +88,7 @@ import { InventoryPanel } from '../ui/InventoryPanel';
 import { ChunkManager } from '../world/ChunkManager';
 import { Doors } from '../world/Doors';
 import { Interiors } from '../world/Interiors';
-import { WindowPanes } from '../world/WindowPanes';
+import { WindowPanes, type WindowPaneSpot } from '../world/WindowPanes';
 import { WorldLife } from '../world/WorldLife';
 import { Sky } from '../world/Sky';
 import { CollisionWorld } from '../world/CollisionWorld';
@@ -123,8 +124,6 @@ import { giveLoadout } from '../weapons/give';
 import { routeHighrise } from '../world/gen/highrise';
 import { LAST_STAND_CENTER, LAST_STAND_WIRES, QUARANTINE_CENTER } from '../world/gen/dioramas';
 import type { DoorRef } from '../world/Doors';
-import type { ContainerRef } from '../systems/Containers';
-import type { TwinRecord } from '../systems/SaveGame';
 import { GrimFog } from '../render/GrimFog';
 import { DAY, NIGHT } from '../style/stage';
 import { flashlightMaterial, lensMaterial } from '../items/flashlight';
@@ -385,9 +384,12 @@ export class WorldScene implements IScene {
   private carFireN = 0;
   private atmo!: Atmosphere;
   private glbPool!: GlbPropPool;
-  /** Dead survivors walking (saved until killed), and the bodies they left with their things. */
+  /** Dead survivors walking (legacy saves), bodies they left, and persistent fallen player corpses. */
   private twins: TwinRecord[] = [];
   private bodies: ContainerRef[] = [];
+  private playerCorpses: PlayerCorpseRecord[] = [];
+  private readonly playerCorpseFigs = new Map<number, CharacterFigure>();
+  private lastDeath: { x: number; y: number; z: number; at: number } | null = null;
   private dead = false;
   private deathCause = '';
   /** In-game minute this survivor started. */
@@ -474,6 +476,8 @@ export class WorldScene implements IScene {
     this.scene.add(this.baseProps.group);
     this.doors = new Doors(this.scene, this.world, ctx.quality.preset.lighting);
     this.windowPanes = new WindowPanes(this.scene, this.world);
+    this.windowPanes.overlapsActor = (s) => this.windowOverlapsActor(s);
+    this.windowPanes.onShatter = (spot) => this.life?.extinguishWindowNear(spot.cx, spot.cy, spot.cz);
     this.interiors = new Interiors(this.scene, this.world, this.chunks, this.containers, this.doors);
     this.player.controller.onTouchGlass = (owner, dirX, dirZ) => this.tryShatterCrackedWindow(owner, dirX, dirZ);
     this.glbPool = new GlbPropPool(this.scene, this.particles);
@@ -631,7 +635,7 @@ export class WorldScene implements IScene {
           this.hordes.hear(nx, nz, r);
         },
         onKill: () => {
-          this.skills.kills++;
+          this.recordKill('zombie');
         },
         onOpenMechanics: (car) => this.carHud.openMechanics(car),
         isMechanic: () => this.classId === 'mechanic',
@@ -693,6 +697,7 @@ export class WorldScene implements IScene {
           repaired: this.helicopter.isRepaired,
           crashed: this.helicopter.crashed,
         }),
+        lastDeath: () => this.lastDeath,
       },
       document.getElementById('ui')!,
     );
@@ -802,6 +807,9 @@ export class WorldScene implements IScene {
       },
       bandits: this.bandits,
       groundY: (x, y, z) => this.interiors.surfaceY(x, z, y) ?? layout.walkHeightAt(x, z),
+      onHit: (killed, _head, target, faction) => {
+        if (killed) this.recordKill(target ?? 'zombie', faction);
+      },
       hurtSelf: (hp, cause) =>
         this.hurt(
           hp,
@@ -921,20 +929,23 @@ export class WorldScene implements IScene {
     const save = await this.saves.load();
     const c = this.player.controller;
     if (save) {
-      // The world remembers the dead and their bodies; containers stay as they were.
+      // The world remembers broken windows, fallen corpses and their belongings; containers stay as they were.
       this.twins = save.twins ?? [];
+      this.windowPanes.restore(save.brokenWindows);
       this.doors.restoreBoards(save.boards);
       this.doors.restoreUnlocked(save.unlocked);
       for (const k of save.powered ?? []) this.powered.add(k);
       this.labLights();
       this.bodies = save.bodies ?? [];
+      this.playerCorpses = save.playerCorpses ?? [];
+      this.lastDeath = save.lastDeath ?? null;
       this.containers.restore(save.containers);
       this.ground.restore(save.ground);
       for (const b of this.bodies) this.containers.addLoose(b, []);
       this.containers.restoreCorpses(save.corpses);
       let maxRestoredBotId = 0;
       for (const ref of this.containers.looseRefs) {
-        if (ref.type === 'bodyBandit' && ref.id >= BANDIT_BODY_ID) {
+        if (ref.type === 'bodyBandit' && ref.id >= BANDIT_BODY_ID && ref.id < 2_000_000_000) {
           maxRestoredBotId = Math.max(maxRestoredBotId, ref.id - BANDIT_BODY_ID);
         }
       }
@@ -946,6 +957,9 @@ export class WorldScene implements IScene {
       if (save.clock !== undefined) this.clock.minutes = save.clock;
       this.bornAt = save.dead ? this.clock.minutes : (save.bornAt ?? this.clock.minutes);
       this.meta = { ...emptyMeta(), ...save.meta };
+      if (save.dead && save.map && (this.playerCorpses.length > 0 || this.lastDeath)) this.mapMemory.restore(save.map);
+      this.tickCorpseDecay();
+      for (const rec of this.playerCorpses) this.spawnPlayerCorpseVisual(rec);
     }
     // Dev: ?hour=12 — the clock wound forward to that hour (0–24, fractions too) on load; time runs on from there.
     const hourQ = Number(new URLSearchParams(location.search).get('hour') || NaN);
@@ -962,7 +976,11 @@ export class WorldScene implements IScene {
       this.classId = classDef(save.character?.classId).id;
       this.traits = sanitizeTraits(save.character?.traits);
       this.mapMemory.restore(save.map);
-      this.skills.restore(save.skills, this.classId, save.kills);
+      this.skills.restore(save.skills, this.classId, save.kills, {
+        zombieKills: save.zombieKills,
+        banditKills: save.banditKills,
+        banditKillsByFaction: save.banditKillsByFaction,
+      });
       this.applyClass();
       c.position.set(save.player.x, save.player.y ?? 0, save.player.z);
       c.prevPosition.copy(c.position);
@@ -1366,8 +1384,11 @@ export class WorldScene implements IScene {
     }
     if (this.vehicles.activeCar && Math.abs(this.vehicles.activeCar.speed) > 2.4) {
       const car = this.vehicles.activeCar;
-      this.bandits.ramByCar(car.x, car.z, Math.sin(car.yaw) * car.speed, Math.cos(car.yaw) * car.speed);
+      for (const fac of this.bandits.ramByCar(car.x, car.z, Math.sin(car.yaw) * car.speed, Math.cos(car.yaw) * car.speed)) {
+        this.recordKill('bandit', fac);
+      }
     }
+    this.tickCorpseDecay();
     this.updateHordes(dt);
     this.updateMap(dt);
     this.updateSleep(dt);
@@ -1840,6 +1861,8 @@ export class WorldScene implements IScene {
       day,
       time: `${hh}:${mm}`,
       kills: this.skills.kills,
+      zombieKills: this.skills.zombieKills,
+      banditKills: this.skills.banditKills,
       health: Math.round(this.survival.health * 100),
     };
   }
@@ -1858,6 +1881,7 @@ export class WorldScene implements IScene {
       this.dead ||
       this.twins.length > 0 ||
       this.bodies.length > 0 ||
+      this.playerCorpses.length > 0 ||
       this.clock.minutes > this.bornAt + 2 ||
       this.playerArmed
     );
@@ -1892,18 +1916,27 @@ export class WorldScene implements IScene {
       stats: this.survival.serialize(),
       inventory: this.inventory.serialize(),
       containers: this.containers.serialize(),
+      brokenWindows: (() => {
+        const bw = this.windowPanes.serialize();
+        return bw.length ? bw : undefined;
+      })(),
       ground: this.ground.serialize(),
       clock: this.clock.minutes,
       character: { appearance: this.look, classId: this.classId, traits: this.traits },
       dead: this.dead || undefined,
       twins: this.twins,
       bodies: this.bodies,
+      playerCorpses: this.playerCorpses.length ? this.playerCorpses : undefined,
+      lastDeath: this.lastDeath ?? undefined,
       bornAt: this.bornAt,
       boards: this.doors.serializeBoards(),
       unlocked: this.doors.serializeUnlocked(),
       powered: [...this.powered],
       skills: this.skills.serialize(),
       kills: this.skills.kills,
+      zombieKills: this.skills.zombieKills,
+      banditKills: this.skills.banditKills,
+      banditKillsByFaction: this.skills.banditKillsByFaction,
       meta: this.meta,
       map: this.mapMemory.serialize(),
       base: this.base.serialize(),
@@ -1961,8 +1994,8 @@ export class WorldScene implements IScene {
     this.look = { ...choice.appearance };
     this.classId = choice.classId;
     this.traits = [...choice.traits];
-    // A new survivor doesn't know the city: a blank map, except the active story target.
-    this.mapMemory.clear();
+    // A new survivor in a fresh world gets a blank map; respawning in a fallen world keeps explored map + death marker.
+    if (this.playerCorpses.length === 0 && !this.lastDeath) this.mapMemory.clear();
     const c = this.player.controller;
     c.position.copy(SPAWN);
     c.prevPosition.copy(SPAWN);
@@ -2003,7 +2036,7 @@ export class WorldScene implements IScene {
       const dmg = blowDamage(cfg.damage, strength, bHit.head, Math.random());
       const killed = this.bandits.hit(bHit.bot, dmg, o.x, o.z, bHit.head, bHit.zone);
       this.skills.add(weaponSkill(item), XP.hit + (killed ? XP.kill : 0));
-      if (killed) this.skills.kills++;
+      if (killed) this.recordKill('bandit', bHit.bot.faction);
       sfx.strike(STRIKE_SOUND[item] ?? 'blunt', bHit.point, bHit.head, killed);
       this.particles.burst(bHit.point, bHit.head ? 14 : 10);
       this.weaponBlow();
@@ -2016,7 +2049,7 @@ export class WorldScene implements IScene {
     const dmg = blowDamage(cfg.damage, strength, res.head, Math.random());
     const killed = this.zombies.hit(res.zombie, dmg, o.x, o.z, res.head, res.point);
     this.skills.add(weaponSkill(item), XP.hit + (killed ? XP.kill : 0));
-    if (killed) this.skills.kills++;
+    if (killed) this.recordKill('zombie');
     sfx.strike(STRIKE_SOUND[item] ?? 'blunt', res.point, res.head, killed);
     this.particles.burst(res.point, res.head ? 14 : 10);
     this.weaponBlow();
@@ -2043,10 +2076,23 @@ export class WorldScene implements IScene {
     }
   }
 
+  private windowOverlapsActor(s: WindowPaneSpot): boolean {
+    const checkCap = (px: number, py: number, pz: number): boolean => {
+      if (py + 1.85 < s.cy - s.sy * 0.5 || py + 0.35 > s.cy + s.sy * 0.5) return false;
+      return Math.abs(px - s.cx) <= s.sx * 0.5 + 0.44 && Math.abs(pz - s.cz) <= s.sz * 0.5 + 0.44;
+    };
+    const pc = this.player?.controller?.position;
+    if (pc && checkCap(pc.x, pc.y, pc.z)) return true;
+    for (const b of this.bandits?.list ?? []) {
+      if (b.state !== 'dead' && checkCap(b.pos.x, b.pos.y, b.pos.z)) return true;
+    }
+    return false;
+  }
+
   /** Window bullet impact: first 2 hits crack pane & leave hole decals; >2 hits shatter pane completely and clear glass holes. */
   private handleWindowBullet(owner: number, at: Vector3, dir: Vector3, nx: number, ny: number, nz: number): boolean {
     if (!this.windowPanes.isWindowOwner(owner)) return false;
-    const res = this.windowPanes.bulletHit(owner);
+    const res = this.windowPanes.bulletHit(owner, at);
     if (!res) return false;
     if (res.shattered) {
       this.emitWindowShatterFx(res.spot.cx, res.spot.cy, res.spot.cz, dir.x, dir.z);
@@ -2359,6 +2405,7 @@ export class WorldScene implements IScene {
       dirt: inv.wornDirt,
       tint: inv.wornTint,
       hand: inv.hand,
+      handMods: inv.hand && isGun(inv.hand) ? inv.gun(inv.hand).mods : [],
       feet,
       yaw: c.yaw,
       velocity: c.velocity.clone(),
@@ -2369,39 +2416,127 @@ export class WorldScene implements IScene {
       around: this.deathSurroundings(feet),
     });
     this.ragdolls.add(this.death.ragdoll, true);
-    const items: ItemStack[] = inv.stacks.map((s) => ({ ...s }));
-    if (inv.hand) items.push({ id: inv.hand, count: 1 });
-    for (const slot of WEAR_SLOTS) {
-      const id = inv.worn[slot];
-      if (id) items.push({ id, count: 1, dirt: inv.wornDirt[slot], ...(inv.wornTint[slot] !== undefined ? { tint: inv.wornTint[slot] } : {}) });
-    }
     const life = Math.max(0, this.clock.minutes - this.bornAt);
+    const zTotal = (this.meta.zombieKills ?? this.meta.kills ?? 0) + this.skills.zombieKills;
+    const bTotal = (this.meta.banditKills ?? 0) + this.skills.banditKills;
+    const facTotal: Partial<Record<FactionId, number>> = { ...(this.meta.banditKillsByFaction ?? {}) };
+    for (const [f, n] of Object.entries(this.skills.banditKillsByFaction) as [FactionId, number][]) {
+      facTotal[f] = (facTotal[f] ?? 0) + n;
+    }
     this.meta = {
       legacy: this.skills.bequeath(this.meta.legacy),
       deaths: this.meta.deaths + 1,
       bestLife: Math.max(this.meta.bestLife, life),
-      kills: this.meta.kills + this.skills.kills,
+      zombieKills: zTotal,
+      banditKills: bTotal,
+      banditKillsByFaction: facTotal,
+      kills: zTotal + bTotal,
     };
-    const color = (slot: WearSlot) => { const id = inv.worn[slot]; return id ? (inv.wornTint[slot] ?? ITEMS[id].wear?.color ?? null) : null; };
-    const bodyId = 2_000_000_000 + Math.floor(Math.random() * 1e8);
-    if (this.survival.infection >= 1) {
-      // Only infection deaths turn into a wandering zombie twin.
-      this.twins.push({ id: bodyId, x: feet.x, y: feet.y, z: feet.z, colors: [color('torso') ?? 0x8a8478, color('legs') ?? 0x5a5448, 0x7a8274], items, kind: twinKind(inv.worn, this.classId, this.look.sex), costume: this.look.sex === 'male' ? ((inv.worn.outfit && ITEMS[inv.worn.outfit].wear?.costume) ?? null) : null, gear: wornGear(inv.worn) });
-    } else {
-      // Killed by bandits, wounds, or exhaustion: leave a lootable corpse right where the player died.
-      const ref: ContainerRef = {
-        id: bodyId,
-        type: 'bodyTwin',
-        x: feet.x,
-        z: feet.z,
-        y: feet.y,
-        zone: this.chunks.zoneAt(feet.x, feet.z),
-        box: [feet.x, feet.y + 0.2, feet.z, 0.7, 0.25, 0.45, c.yaw],
+    const slots: CorpseData['slots'] = {};
+    if (inv.hand) {
+      slots.hand = {
+        id: inv.hand,
+        count: 1,
+        dirt: inv.handWear,
+        ...(isGun(inv.hand) && inv.gun(inv.hand).mods.length ? { mods: [...inv.gun(inv.hand).mods] } : {}),
       };
-      this.bodies.push(ref);
-      this.containers.addLoose(ref, items);
     }
+    const pockets: ItemStack[] = [];
+    const rig: ItemStack[] = [];
+    const backpack: ItemStack[] = [];
+    for (const slot of WEAR_SLOTS) {
+      const id = inv.worn[slot];
+      if (!id) continue;
+      const st: ItemStack = { id, count: 1, dirt: inv.wornDirt[slot], ...(inv.wornTint[slot] !== undefined ? { tint: inv.wornTint[slot] } : {}) };
+      if (slot === 'bag') pockets.push(st);
+      else slots[slot as CorpseSlotKey] = st;
+    }
+    for (const s of inv.stacks) {
+      const copy: ItemStack = {
+        ...s,
+        ...(isGun(s.id) && !s.mods?.length && inv.gun(s.id).mods.length ? { mods: [...inv.gun(s.id).mods] } : {}),
+      };
+      if (s.bagZone === 'pockets') pockets.push(copy);
+      else if (s.bagZone === 'rig' && inv.worn.vest) rig.push(copy);
+      else if (inv.worn.back) backpack.push(copy);
+      else pockets.push(copy);
+    }
+    const corpseData: CorpseData = {
+      name: this.look.name || tr('Погибший выживший', 'Fallen survivor'),
+      tierLabel: `${classDef(this.classId).name} · ${tr('Труп игрока', 'Player corpse')}`,
+      tier: 'regular',
+      slots,
+      pockets,
+      rig,
+      backpack,
+      searchedPockets: false,
+      searchedRig: !inv.worn.vest,
+      searchedBackpack: !inv.worn.back,
+    };
+    const bodyId = 2_000_000_000 + Math.floor(Math.random() * 1e8);
+    const ref: ContainerRef = {
+      id: bodyId,
+      type: 'bodyBandit',
+      x: feet.x,
+      z: feet.z,
+      y: feet.y,
+      zone: this.chunks.zoneAt(feet.x, feet.z),
+      box: [feet.x, feet.y + 0.2, feet.z, 0.75, 0.3, 0.75, c.yaw],
+    };
+    this.containers.addLoose(ref, [], corpseData);
+    const rec: PlayerCorpseRecord = {
+      id: bodyId,
+      x: feet.x,
+      y: feet.y,
+      z: feet.z,
+      yaw: c.yaw,
+      look: { ...this.look },
+      classId: this.classId,
+      worn: { ...inv.worn },
+      wornTint: { ...inv.wornTint },
+      hand: inv.hand,
+      handMods: inv.hand && isGun(inv.hand) ? [...inv.gun(inv.hand).mods] : undefined,
+      diedAt: this.clock.minutes,
+      lastDecayAt: this.clock.minutes,
+    };
+    this.playerCorpses.push(rec);
+    this.lastDeath = { x: feet.x, y: feet.y, z: feet.z, at: this.clock.minutes };
+    this.zombies.spawnCorpseGroup(feet.x, feet.y, feet.z, 4 + Math.floor(Math.random() * 5));
     this.save();
+  }
+
+  private recordKill(kind: 'zombie' | 'bandit', faction?: FactionId): void {
+    if (kind === 'bandit') {
+      this.skills.banditKills++;
+      if (faction) this.skills.banditKillsByFaction[faction] = (this.skills.banditKillsByFaction[faction] ?? 0) + 1;
+    } else {
+      this.skills.zombieKills++;
+    }
+    this.skills.kills = this.skills.zombieKills + this.skills.banditKills;
+  }
+
+  private spawnPlayerCorpseVisual(rec: PlayerCorpseRecord): void {
+    if (this.playerCorpseFigs.has(rec.id)) return;
+    const fig = new CharacterFigure();
+    fig.setAppearance(rec.look, rec.classId);
+    fig.setOutfit(rec.worn, null, undefined, rec.wornTint, rec.handMods ?? []);
+    const gy = this.interiors.surfaceY(rec.x, rec.z, rec.y) ?? this.layout.walkHeightAt(rec.x, rec.z);
+    fig.root.position.set(rec.x, Math.max(gy, rec.y) + 0.16, rec.z);
+    fig.root.rotation.order = 'YXZ';
+    fig.root.rotation.set(-Math.PI / 2, rec.yaw, 0);
+    this.scene.add(fig.root);
+    this.playerCorpseFigs.set(rec.id, fig);
+  }
+
+  private tickCorpseDecay(): void {
+    for (const rec of this.playerCorpses) {
+      const hrs = Math.floor((this.clock.minutes - rec.lastDecayAt) / 60);
+      if (hrs < 1) continue;
+      const ref = this.containers.looseRefs.find((r) => r.id === rec.id);
+      const corpse = ref ? this.containers.corpseOf(ref) : null;
+      if (corpse) applyCorpseMarauderDecay(corpse, hrs);
+      rec.lastDecayAt += hrs * 60;
+    }
   }
 
   /**
@@ -2578,11 +2713,11 @@ export class WorldScene implements IScene {
         n10 === 1 && n100 !== 11 ? 'день' : n10 >= 2 && n10 <= 4 && (n100 < 12 || n100 > 14) ? 'дня' : 'дней';
       const lived = tr(`Вы прожили ${days} ${word}`, `You survived ${days} ${days === 1 ? 'day' : 'days'}`);
       const cText = translateCause(cause || this.deathCause);
-      const risen = tr(
-        'Ваш выживший поднялся и бродит там, где упал. В его одежде и с его вещами.',
-        'Your survivor has risen and wanders where they fell. In their clothes and with their belongings.',
+      const fallen = tr(
+        'Ваше тело осталось лежать там, где вы упали. Все вещи при нём — вернитесь и заберите их, пока мародёры не растащили.',
+        'Your body lies where you fell with your belongings. Return to recover your gear before scavengers pick it clean.',
       );
-      body.innerHTML = `<div style="font-size:34px;letter-spacing:2px">${lived}</div><div style="opacity:.85">${this.look.name} · ${classDef(this.classId).name}</div><div style="opacity:.6">${cText}</div><div style="opacity:.6;max-width:420px">${risen}</div>${this.lifeSummary()}`;
+      body.innerHTML = `<div style="font-size:34px;letter-spacing:2px">${lived}</div><div style="opacity:.85">${this.look.name} · ${classDef(this.classId).name}</div><div style="opacity:.6">${cText}</div><div style="opacity:.6;max-width:420px">${fallen}</div>${this.lifeSummary()}`;
       btn.textContent = tr('Новый персонаж', 'New character');
       menu.textContent = tr('В меню', 'Main menu');
     };
@@ -2766,11 +2901,20 @@ export class WorldScene implements IScene {
       'margin-top:8px;padding:12px 24px;font:inherit;font-size:16px;background:#3a3630;color:#eee;border:1px solid #6a6458;border-radius:4px;cursor:pointer';
     ngBtn.addEventListener('click', async () => {
       const life = Math.max(0, this.clock.minutes - this.bornAt);
+      const zTotal = (this.meta.zombieKills ?? this.meta.kills ?? 0) + this.skills.zombieKills;
+      const bTotal = (this.meta.banditKills ?? 0) + this.skills.banditKills;
+      const facTotal: Partial<Record<FactionId, number>> = { ...(this.meta.banditKillsByFaction ?? {}) };
+      for (const [f, n] of Object.entries(this.skills.banditKillsByFaction) as [FactionId, number][]) {
+        facTotal[f] = (facTotal[f] ?? 0) + n;
+      }
       this.meta = {
         legacy: this.skills.bequeath(this.meta.legacy),
         deaths: this.meta.deaths,
         bestLife: Math.max(this.meta.bestLife, life),
-        kills: this.meta.kills + this.skills.kills,
+        zombieKills: zTotal,
+        banditKills: bTotal,
+        banditKillsByFaction: facTotal,
+        kills: zTotal + bTotal,
       };
       this.dead = true;
       await this.save();
@@ -2797,8 +2941,8 @@ export class WorldScene implements IScene {
               'The extraction chopper touched down on the runway. Container "Helios-0" and the laboratory logs were handed over to the bio-containment team — giving those beyond the perimeter a chance to synthesize an antidote.',
             );
       const stat = tr(
-        `Дней в карантине: ${days} · Убито заражённых: ${this.skills.kills}`,
-        `Days in quarantine: ${days} · Infected killed: ${this.skills.kills}`,
+        `Дней в карантине: ${days} · Убито зомби: ${this.skills.zombieKills} · бандитов: ${this.skills.banditKills}`,
+        `Days in quarantine: ${days} · Zombies killed: ${this.skills.zombieKills} · bandits: ${this.skills.banditKills}`,
       );
       const tag =
         ending === 'heli'
@@ -2970,14 +3114,27 @@ export class WorldScene implements IScene {
       this.ctx.hud.toast(tr('Из кранов больше не течёт вода', 'Water is no longer running from the taps'), 3500);
   }
 
-  /** The death screen's lines: kills, what was learnt, what the next survivor inherits, the world's records. */
+  /** The death screen's lines: life kills, world totals, skills learned, what the next survivor inherits. */
   private lifeSummary(): string {
     const learnt = SKILLS.filter((s) => this.skills.level(s.id) > 0).map((s) => `${s.name} ${this.skills.level(s.id)}`).join(' · ');
     const legacy = describeXp(this.meta.legacy);
     const best = Math.floor(this.meta.bestLife / 1440);
     const line = (t: string, o = 0.75) => `<div style="opacity:${o};max-width:520px">${t}</div>`;
+    const worldZ = this.meta.zombieKills ?? this.meta.kills ?? 0;
+    const worldB = this.meta.banditKills ?? 0;
+    const worldTotal = worldZ + worldB;
+    const facParts = Object.entries(this.skills.banditKillsByFaction)
+      .filter(([, n]) => (n ?? 0) > 0)
+      .map(([f, n]) => `${f}: ${n}`)
+      .join(', ');
+    const lifeBandits = facParts ? `${this.skills.banditKills} (${facParts})` : `${this.skills.banditKills}`;
     return (
-      line(`${tr('Убито зомби', 'Zombies killed')}: ${this.skills.kills}`) +
+      line(
+        tr(
+          `За эту жизнь убито — зомби: ${this.skills.zombieKills}, бандитов: ${lifeBandits}`,
+          `Killed this life — zombies: ${this.skills.zombieKills}, bandits: ${lifeBandits}`,
+        ),
+      ) +
       (learnt ? line(`${tr('Навыки', 'Skills')}: ${learnt}`) : '') +
       line(
         legacy
@@ -2987,8 +3144,8 @@ export class WorldScene implements IScene {
       ) +
       line(
         tr(
-          `Погибших в этом мире: ${this.meta.deaths} · лучшая жизнь: ${best} дн. · всего убито: ${this.meta.kills}`,
-          `Deaths in this world: ${this.meta.deaths} · longest life: ${best} d · total killed: ${this.meta.kills}`,
+          `Погибших в этом мире: ${this.meta.deaths} · лучшая жизнь: ${best} дн. · всего убито: ${worldTotal} (зомби: ${worldZ}, бандиты: ${worldB})`,
+          `Deaths in this world: ${this.meta.deaths} · longest life: ${best} d · total killed: ${worldTotal} (zombies: ${worldZ}, bandits: ${worldB})`,
         ),
         0.5,
       )
@@ -3046,6 +3203,11 @@ export class WorldScene implements IScene {
     this.ctx.debug.delete('world');
     this.ctx.debug.delete('survival');
     this.player.dispose();
+    for (const fig of this.playerCorpseFigs.values()) {
+      fig.root.removeFromParent();
+      fig.dispose();
+    }
+    this.playerCorpseFigs.clear();
     this.life.dispose();
     this.chunks.dispose();
     for (const m of this.pinnedMaterials) m.dispose();

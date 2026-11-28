@@ -88,6 +88,8 @@ export interface Zombie {
   costume?: CostumeId | null;
   /** The gear it wears, when the world says (a twin's own); undefined: by kind and costume. */
   gear?: readonly GearId[];
+  /** Corpse coordinates this zombie was drawn to feed on (clears when aggroed). */
+  feedingAt?: { x: number; z: number } | null;
 }
 
 export interface ZombieWorld {
@@ -320,9 +322,48 @@ export class ZombieSim {
       lookYaw: 0,
       swing: 0,
       door: null,
+      feedingAt: null,
     };
     this.list.push(zb);
     return zb;
+  }
+
+  /**
+   * Spawns a group of 4-8 zombies within 15-25 m around a fallen survivor corpse;
+   * several head straight to feed on the body while others roam the perimeter.
+   */
+  spawnCorpseGroup(x: number, y: number, z: number, count = 6, rng = Math.random): Zombie[] {
+    const n = Math.max(4, Math.min(8, Math.round(count)));
+    const feeders = Math.min(3, Math.ceil(n * 0.5));
+    const spawned: Zombie[] = [];
+    for (let i = 0; i < n; i++) {
+      let sx = x;
+      let sz = z;
+      for (let tries = 0; tries < 5; tries++) {
+        const ang = (i / n) * Math.PI * 2 + (rng() - 0.5) * 0.65 + tries * 0.4;
+        const dist = 15 + rng() * 10;
+        const tx = x + Math.cos(ang) * dist;
+        const tz = z + Math.sin(ang) * dist;
+        if (y < 0.5 && this.world.indoors?.(tx, tz)) continue;
+        sx = tx;
+        sz = tz;
+        break;
+      }
+      const zb = this.spawnAt(sx, sz, 'investigate', undefined, y);
+      const isFeeder = i < feeders;
+      const spreadA = rng() * Math.PI * 2;
+      const spreadR = isFeeder ? 0.4 + rng() * 0.8 : 2.5 + rng() * 3.0;
+      const gx = x + Math.cos(spreadA) * spreadR;
+      const gz = z + Math.sin(spreadA) * spreadR;
+      zb.feedingAt = isFeeder ? { x, z } : null;
+      zb.target.set(gx, y, gz);
+      zb.steer.set(gx, y, gz);
+      zb.yaw = Math.atan2(x - zb.pos.x, z - zb.pos.z);
+      zb.awareness = isFeeder ? 0.45 : 0.25;
+      zb.timer = isFeeder ? 60 : 40;
+      spawned.push(zb);
+    }
+    return spawned;
   }
 
   /** Body scale of a zombie's kind (renderer). */
@@ -391,6 +432,7 @@ export class ZombieSim {
     } else z.awareness = Math.max(0, z.awareness - T.forget * dt);
 
     if (z.sees && z.awareness >= 1) {
+      z.feedingAt = null;
       if (z.state !== 'chase' && z.state !== 'bang') this.groan(z, true);
       if (z.state !== 'bang') z.state = 'chase';
       z.target.copy(p.pos);
@@ -399,6 +441,18 @@ export class ZombieSim {
       z.unseen += dt;
       // Lost: to the last place it saw the player (target stays there), then search.
       if (z.unseen >= T.lose || (z.state === 'chase' && this.reached(z, 0.9))) this.searchAt(z, z.target);
+    }
+    if (z.feedingAt && z.state !== 'chase' && z.state !== 'bang') {
+      const df = Math.hypot(z.feedingAt.x - z.pos.x, z.feedingAt.z - z.pos.z);
+      if (df <= 2.1) {
+        z.yaw = Math.atan2(z.feedingAt.x - z.pos.x, z.feedingAt.z - z.pos.z);
+        z.speed = 0;
+        if (z.state !== 'idle') this.enter(z, 'idle', 999);
+        else z.timer = 999;
+        return;
+      }
+      z.target.set(z.feedingAt.x, z.pos.y, z.feedingAt.z);
+      if (z.state !== 'investigate') this.enter(z, 'investigate', 30);
     }
 
     // Hearing: go and look, never follow (a wall between is fine — sound goes through).

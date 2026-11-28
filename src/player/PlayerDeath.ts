@@ -8,6 +8,8 @@ import type { Appearance } from './appearance';
 import { CharacterFigure, figureScale } from './CharacterFigure';
 import { DeathCamera, type DeathSurroundings } from './DeathCamera';
 import { buildHeldModel, HELD, type HeldId } from './held';
+import { isGun, type ModId } from '../weapons/guns';
+import { GunModel } from '../weapons/gunModel';
 
 export interface DeathStart {
   look: Appearance;
@@ -17,6 +19,7 @@ export interface DeathStart {
   tint: Partial<Record<WearSlot, number>>;
   /** What was in the hand (dropped as a thing of its own). */
   hand: string | null;
+  handMods?: readonly ModId[];
   /** Feet, heading (yaw: looking along −Z turned by it), how it moved (m/s). */
   feet: Vector3;
   yaw: number;
@@ -75,22 +78,32 @@ export class PlayerDeath {
     this.pose = new RagdollPose(fig.bodyId, 0, rig.rig, world, this.ragdoll, scale);
     const poses = this.ragdoll.poses;
     const q = new Quaternion().setFromAxisAngle(UP, s.yaw + Math.PI);
-    // The weapon slips out of the hand.
-    const id = s.hand && s.hand in HELD && s.hand !== 'torch' ? (s.hand as HeldId) : null;
-    if (id) {
-      const obj = buildHeldModel(id, this.geos);
-      const box = new Box3().setFromObject(obj);
-      const centre = box.getCenter(new Vector3());
-      const half = box.getSize(new Vector3()).multiplyScalar(0.5).max(new Vector3(0.02, 0.02, 0.02));
+    // The weapon slips out of the hand (firearm with mods or held melee item).
+    const gunId = s.hand && isGun(s.hand) ? s.hand : null;
+    const heldId = !gunId && s.hand && s.hand in HELD && s.hand !== 'torch' ? (s.hand as HeldId) : null;
+    const dropObj = gunId
+      ? (() => {
+          const gm = new GunModel(gunId);
+          if (s.handMods?.length) gm.setMods([...s.handMods]);
+          return gm.root;
+        })()
+      : heldId
+        ? buildHeldModel(heldId, this.geos)
+        : null;
+    if (dropObj) {
+      dropObj.updateMatrixWorld(true);
+      const box = new Box3().setFromObject(dropObj);
+      const centre = box.isEmpty() ? new Vector3() : box.getCenter(new Vector3());
+      const half = (box.isEmpty() ? new Vector3(0.08, 0.08, 0.25) : box.getSize(new Vector3()).multiplyScalar(0.5)).max(new Vector3(0.02, 0.02, 0.02));
       const hand = poses[PART.foreArmL].p.clone().add(new Vector3(0, -0.25 * k, 0.12).applyQuaternion(q));
-      // The right hand (the body frame faces +Z: its right is −X, the L side). Pointing forward, falling.
       const wq = q.clone().multiply(new Quaternion().setFromAxisAngle(new Vector3(1, 0, 0), Math.PI / 2 - 0.4));
       const pose: PartPose = { p: hand.add(centre.clone().applyQuaternion(wq)), q: wq };
       const v = s.velocity.clone().add(new Vector3((Math.random() - 0.5) * 1.2, 0.8, 1.2).applyQuaternion(q));
-      this.ragdoll.addExtra(pose, half, id === 'axe' ? 1.6 : 0.8, v);
-      obj.matrixAutoUpdate = false;
-      this.group.add(obj);
-      this.weapon = { obj, pose, centre };
+      const mass = gunId ? 3.2 : heldId === 'axe' ? 1.6 : 0.8;
+      this.ragdoll.addExtra(pose, half, mass, v);
+      dropObj.matrixAutoUpdate = false;
+      this.group.add(dropObj);
+      this.weapon = { obj: dropObj, pose, centre };
     }
     this.camera = new DeathCamera(s.around, s.eye, s.eyeQ, s.yaw, this.focus(new Vector3()));
     this.scene.add(this.group);

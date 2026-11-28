@@ -104,21 +104,17 @@ function drawWindows(g: CanvasRenderingContext2D, size: number, _rand: Rand, off
       glass.push([x0, y0, w, h]);
       g.fillStyle = '#0c1014';
       g.fillRect(x0, y0, w, h);
-      if (office) {
-        g.fillStyle = 'rgba(90, 96, 100, 0.95)';
-        g.fillRect(x0 + w / 2 - 1, y0, 2, h);
-      }
     }
   }
   return glass;
 }
 
-/** Alpha 0.4 inside intact panes: near buildings the world shader cuts them out to show the rooms. */
+/** Alpha 0.4 inside intact panes: near buildings the world shader cuts them out cleanly without border seams. */
 function markGlass(g: CanvasRenderingContext2D, rects: [number, number, number, number][]): void {
   for (const [x, y, w, h] of rects) {
-    const img = g.getImageData(x + 1, y + 1, w - 2, h - 2);
+    const img = g.getImageData(x, y, w, h);
     for (let i = 3; i < img.data.length; i += 4) img.data[i] = 102;
-    g.putImageData(img, x + 1, y + 1);
+    g.putImageData(img, x, y);
   }
 }
 

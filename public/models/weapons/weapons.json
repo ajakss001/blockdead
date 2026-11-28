@@ -55,31 +55,36 @@
  },
  "mod_ext_mag_m4": {
   "parts": [
-   "body"
+   "body",
+   "topRound"
   ],
   "tris": 898
  },
  "mod_ext_mag_ak": {
   "parts": [
-   "body"
+   "body",
+   "topRound"
   ],
   "tris": 949
  },
  "mag_pistol_g17": {
   "parts": [
-   "body"
+   "body",
+   "topRound"
   ],
   "tris": 700
  },
  "mag_pistol_m1911": {
   "parts": [
-   "body"
+   "body",
+   "topRound"
   ],
   "tris": 662
  },
  "mod_ext_mag_g17": {
   "parts": [
-   "body"
+   "body",
+   "topRound"
   ],
   "tris": 749
  },
@@ -103,7 +108,8 @@
  },
  "mag_ak": {
   "parts": [
-   "body"
+   "body",
+   "topRound"
   ],
   "tris": 900
  },
@@ -115,7 +121,8 @@
  },
  "mag_m4": {
   "parts": [
-   "body"
+   "body",
+   "topRound"
   ],
   "tris": 896
  }

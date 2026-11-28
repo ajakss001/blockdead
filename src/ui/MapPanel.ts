@@ -14,6 +14,8 @@ export interface MapHost {
   questTarget?(): { x: number; z: number; label: string } | null;
   /** Flyable Mi-8 location and status, if active. */
   heli?(): { x: number; z: number; repaired: boolean; crashed?: boolean } | null;
+  /** Last death position marker, if any. */
+  lastDeath?(): { x: number; z: number } | null;
 }
 
 /** Faded paper-map colours (through the grim palette by eye: no bright spots). */
@@ -336,6 +338,35 @@ export class MapPanel {
       g.moveTo(sx + 7, sy - 7);
       g.lineTo(sx - 7, sy + 7);
       g.stroke();
+    }
+
+    // Last death marker (crimson circle + cross + label).
+    const ld = this.host.lastDeath?.();
+    if (ld) {
+      const dx = X(ld.x);
+      const dy = Y(ld.z);
+      g.save();
+      g.strokeStyle = '#c84242';
+      g.lineWidth = 2.2;
+      g.beginPath();
+      g.arc(dx, dy, 8.5, 0, Math.PI * 2);
+      g.stroke();
+      g.beginPath();
+      g.moveTo(dx - 4.5, dy - 4.5);
+      g.lineTo(dx + 4.5, dy + 4.5);
+      g.moveTo(dx + 4.5, dy - 4.5);
+      g.lineTo(dx - 4.5, dy + 4.5);
+      g.stroke();
+      g.font = '600 10px system-ui, sans-serif';
+      g.textAlign = 'center';
+      g.textBaseline = 'top';
+      const lbl = tr('Смерть', 'Death');
+      const tw = g.measureText(lbl).width;
+      g.fillStyle = 'rgba(20, 12, 12, 0.85)';
+      g.fillRect(dx - tw / 2 - 4, dy + 11, tw + 8, 14);
+      g.fillStyle = '#f08a8a';
+      g.fillText(lbl, dx, dy + 13);
+      g.restore();
     }
 
     // Active story objective marker (amber circle + target crosshair + label).

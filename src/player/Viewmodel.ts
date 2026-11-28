@@ -610,10 +610,8 @@ export class Viewmodel {
     inp.ads = this.ads;
     inp.sprint = this.sprintT;
     inp.crouch = f.crouch ?? 0;
-    inp.wall = this.wallT;
-    // A wall right in front: no room for the gun at all — it goes down out of the way.
-    const wallLow = isGun(this.item) && GUNS[this.item].cls === 'pistol' ? 0.3 : 0.6;
-    inp.lower = Math.max(this.rightDown, clamp((wallLow - this.gunView.wallDist) / 0.2, 0, 1));
+    inp.wall = noAdsAction ? 0 : this.wallT;
+    inp.lower = this.rightDown;
     inp.pump = Math.sin(f.stepPhase) * this.sprintT;
     inp.action = gv.action;
     inp.t = gv.t;
@@ -640,13 +638,13 @@ export class Viewmodel {
         let lo = 0, hi = WALL_TIP;
         for (let i = 0; i < 12; i++) {
           const mid = (lo + hi) / 2;
-          _wallQ.setFromAxisAngle(_wallX, -mid);
+          _wallQ.setFromAxisAngle(_wallX, mid);
           if (-(out.pos.z + _wallT.copy(_wallR).applyQuaternion(_wallQ).z) > room) lo = mid;
           else hi = mid;
         }
         const tip = hi;
         if (tip > 1e-4) {
-          _wallQ.setFromAxisAngle(_wallX, -tip);
+          _wallQ.setFromAxisAngle(_wallX, tip);
           out.q.premultiply(_wallQ);
           out.rightQ.premultiply(_wallQ);
           out.leftQ.premultiply(_wallQ);
@@ -710,7 +708,12 @@ export class Viewmodel {
       p.rocket.position.set(_gp.x - model.sockets.load[0], _gp.y - model.sockets.load[1], _gp.z - model.sockets.load[2]);
     } else p.rocket.position.set(0, 0, 0);
     const isBolt = id === 'rifle_hunting';
-    model.setMagFill(gv.mag ?? GUNS[id].capacity, gv.capacity ?? GUNS[id].capacity);
+    const reloadK = gv.duration > 0 ? gv.t / gv.duration : 0;
+    const liveMag =
+      (gv.action === 'reload' || gv.action === 'reloadEmpty') && reloadK >= 0.45
+        ? (gv.capacity ?? GUNS[id].capacity)
+        : (gv.mag ?? GUNS[id].capacity);
+    model.setMagFill(liveMag, gv.capacity ?? GUNS[id].capacity);
     model.setBreechOpen(isBolt && (out.boltLift > 0.3 || out.slide > 0.015));
     this.shell.visible = out.left === 'shell' && !isBolt;
     this.rifleClip.visible = out.left === 'shell' && isBolt;
@@ -722,7 +725,7 @@ export class Viewmodel {
     this.swayY = damp(this.swayY, clamp(f.lookY * inv * 0.012, -0.05, 0.05) * still, 12, dt);
     const amp = clamp(f.speed / SPEED_WALK, 0, 1.6) * still;
     const bobX = Math.sin(f.stepPhase) * 0.01 * amp;
-    const bobY = -Math.abs(Math.sin(f.stepPhase)) * 0.012 * amp;
+    const bobY = Math.sin(f.stepPhase * 2) * 0.005 * amp;
     const breathe = Math.sin(this.time * 1.6) * 0.0035 * (1 - 0.9 * this.ads);
     const waver = tired * 0.004;
     this.root.position.set(bobX + this.swayX + Math.sin(this.time * 0.9) * waver, bobY + this.swayY + breathe + Math.sin(this.time * 1.3 + 1) * waver, 0);

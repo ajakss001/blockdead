@@ -162,8 +162,8 @@ const CLASS: Record<GunClass, GunPoses> = {
     converge: 8,
     relief: 0.4,
     adsDrop: 0,
-    sprint: { at: [0.05, -0.22, -0.28], turn: [-0.6, 0.15, 0] },
-    wall: { at: [0.08, -0.12, -0.22], turn: [0.9, 0, 0] },
+    sprint: { at: [0.05, -0.16, -0.28], turn: [-0.45, 0.15, 0] },
+    wall: { at: [0.08, -0.11, -0.22], turn: [0.9, 0, 0] },
     reload: { at: [0.06, -0.09, -0.34], turn: [0.22, 0.16, -0.22] },
     lowered: { at: [0.12, -0.45, -0.28], turn: [-1.0, 0, 0] },
     inspectA: { at: [0.05, -0.12, -0.36], turn: [0.15, -0.5, 0.35] },
@@ -192,8 +192,8 @@ const CLASS: Record<GunClass, GunPoses> = {
     converge: 12,
     relief: 0.2,
     adsDrop: 0.02,
-    sprint: { at: [0.08, -0.26, -0.22], turn: [-0.4, 0.5, -0.25] },
-    wall: { at: [0.11, -0.16, -0.1], turn: [0.85, 0.1, 0] },
+    sprint: { at: [0.08, -0.16, -0.22], turn: [-0.35, 0.5, -0.25] },
+    wall: { at: [0.11, -0.12, -0.1], turn: [0.85, 0.1, 0] },
     reload: { at: [0.065, -0.08, -0.33], turn: [0.18, 0.16, -0.34] },
     lowered: { at: [0.15, -0.45, -0.18], turn: [-0.9, 0.3, 0] },
     inspectA: { at: [0.08, -0.15, -0.18], turn: [0.15, -0.4, 0.35] },
@@ -459,10 +459,7 @@ export function poseGun(id: GunId, inp: GunPoseInput, out: GunPoseOut): void {
   at.lerp(d.adsAt, ads);
   q.slerp(d.adsQ, ads);
   at.y += d.cls.crouch * inp.crouch * (1 - ads);
-  // Sprint, with the arms' pump.
-  blendKey(d, d.cls.sprint, inp.sprint, at, q);
-  at.y += inp.pump * 0.02 * inp.sprint;
-  // The action's own pose (reload, inspect, checkMag, checkChamber, butt strike, the fire-mode thumb).
+  // The action's own pose weights computed up front so active reloads/checks stay framed even while sprinting.
   const k = inp.duration > 0 ? clamp(inp.t / inp.duration, 0, 1) : 1;
   const a = inp.action;
   const reloading = a === 'reload' || a === 'reloadEmpty' || a === 'unjam' || a === 'loadStart' || a === 'loadOne' || a === 'loadEnd';
@@ -475,8 +472,12 @@ export function poseGun(id: GunId, inp: GunPoseInput, out: GunPoseOut): void {
   else if (a === 'loadStart') rw = segOut(k, 0, 0.85);
   else if (a === 'loadOne') rw = 1;
   else if (a === 'loadEnd') rw = 1 - seg(k, 0, 1);
-  blendKey(d, d.cls.reload, rw, at, q);
   const actionW = Math.max(rw, a === 'checkMag' ? segOut(k, 0, 0.18) * (1 - seg(k, 0.82, 1)) : 0);
+  // Sprint, with the arms' pump (suppressed cleanly by ADS or reload/check actions).
+  const sprW = clamp(inp.sprint, 0, 1) * (1 - Math.max(ads, actionW));
+  blendKey(d, d.cls.sprint, sprW, at, q);
+  at.y += inp.pump * 0.02 * sprW;
+  blendKey(d, d.cls.reload, rw, at, q);
   if (actionW > 0 && ads < 1) {
     const sw = actionW * (1 - ads);
     out.shoulderR.lerp(_sh.set(...CLASS[g.cls].shoulderR), sw);
