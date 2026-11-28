@@ -16,7 +16,7 @@ import {
   Scene,
   Vector3,
 } from 'three';
-import { GUNS, type GunId, isGun, type ModId } from '../weapons/guns';
+import { GUNS, type GunId, isFlashlightMod, isGun, type ModId } from '../weapons/guns';
 import type { GunAction } from '../weapons/gunState';
 import { GunModel, loadWeaponPart, weaponPartMaterial } from '../weapons/gunModel';
 import { grim } from '../style/palette';
@@ -133,6 +133,7 @@ export class Viewmodel {
 
   private item: HandItem = 'knife';
   private pendingItem: HandItem | null = null;
+  private hasTorch = true;
   /** Guns: each in a holder in the right hand (the grip_main frame undone), made on first use. */
   private readonly guns = new Map<GunId, { holder: Group; model: GunModel; base: Matrix4 }>();
   /** The shell (pump gun) and 5-round .308 cartridge pack (hunting rifle) in the left hand while loading. */
@@ -300,14 +301,19 @@ export class Viewmodel {
     return isGun(this.item) || this.config(this.item).twoHanded;
   }
 
-  /** A gun without the underbarrel flashlight: both hands on it, no flashlight shines. */
+  /** Sets whether the survivor carries a handheld flashlight (gating left-hand light & torch visibility). */
+  setHasTorch(has: boolean): void {
+    this.hasTorch = has;
+  }
+
+  /** A gun without the underbarrel flashlight (or unarmed without a handheld flashlight): no beam shines. */
   get lightBlocked(): boolean {
-    return isGun(this.item) && !this.underLight;
+    return isGun(this.item) ? !this.underLight : !this.hasTorch;
   }
 
   /** The gun in hand carries the underbarrel flashlight: the beam comes from it. */
   get underLight(): boolean {
-    return isGun(this.item) && this.gunView.mods.includes('mod_flashlight');
+    return isGun(this.item) && this.gunView.mods.some((m) => isFlashlightMod(m));
   }
 
   /** Day / night for the arms (they are drawn in their own scene). */
@@ -429,8 +435,8 @@ export class Viewmodel {
     this.time += dt;
     this.blowKick = Math.max(0, this.blowKick - dt * 7);
     this.sprintT = damp(this.sprintT, f.sprinting ? 1 : 0, 10, dt);
-    // The flashlight is always in the left hand (raised from below when it comes back from a two-handed grip).
-    this.leftUp = this.headlamp ? 0 : damp(this.leftUp, 1, 7, dt);
+    // The flashlight is always in the left hand when carried (lowered when missing or during two-handed grips).
+    this.leftUp = this.headlamp || !this.hasTorch ? 0 : damp(this.leftUp, 1, 7, dt);
     this.clickT = Math.max(0, this.clickT - dt * 6);
 
     // Weapon switch: lower, swap at the bottom, raise (a gun in its own draw / holster time).
@@ -455,7 +461,7 @@ export class Viewmodel {
       this.rig.reset();
     }
     const twoHanded = this.twoHands;
-    this.torch.visible = !twoHanded;
+    this.torch.visible = this.hasTorch && !twoHanded;
     this.shell.visible = false;
     this.rifleClip.visible = false;
     const light = f.light ?? (f.flashlightOn ? 1 : 0);
@@ -511,7 +517,7 @@ export class Viewmodel {
     // The fingers: the item's hand poses (data/grips.json); the left hand's closed grip on the flashlight when one-handed.
     const hp = gripHands(this.item, false, twoHanded);
     this.arms.setPose(0, hp.R, dt);
-    this.arms.setPose(1, twoHanded ? hp.L : 'grip_torch', dt);
+    this.arms.setPose(1, twoHanded ? hp.L : this.hasTorch ? 'grip_torch' : 'relaxed', dt);
     this.arms.update(0, this.uppers[0], this.rig.right.pose.upperLen, this.armR, this.handR);
     this.arms.update(1, this.uppers[1], this.rig.left.pose.upperLen, this.armL, this.handL);
     this.handL.getWorldPosition(_hand);

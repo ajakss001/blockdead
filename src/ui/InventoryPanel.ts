@@ -3,6 +3,7 @@ import {
   type BagSection,
   dirtLabel,
   ensureStackUid,
+  isFlashlightItem,
   isMagItem,
   isPlateItem,
   type ItemDef,
@@ -30,7 +31,7 @@ import type { Appearance } from '../player/appearance';
 import { CONTAINER_SOUND, type ItemSound, sfx } from '../audio/Sound';
 import { CharacterPreview } from './CharacterPreview';
 import { isCustomItemIcon, itemIcon } from './pixelart';
-import { AMMO, type AmmoId, capacityOf, GUNS, isGun, MOD_FITS, MOD_IDS, MODS, type ModId, type ModSlot } from '../weapons/guns';
+import { AMMO, type AmmoId, capacityOf, GUNS, isFlashlightMod, isGun, MOD_FITS, MOD_IDS, MODS, type ModId, type ModSlot } from '../weapons/guns';
 import { Inventory, itemGridSize, POCKET_SLOTS, QUICK_SLOTS, RIG_SLOTS } from '../systems/Inventory';
 
 const SLOT_NAMES: Record<ModSlot, string> = { muzzle: 'Ствол', mag: 'Магазин', rail: 'Планка' };
@@ -832,10 +833,19 @@ export class InventoryPanel {
     const plateExtra = isPlateItem(id)
       ? ` · ${id === 'plateBroken' ? tr('Разрушена (0%)', 'Shattered (0%)') : `${stack?.plateHp ?? PLATE_SPECS[id].maxHp}/${PLATE_SPECS[id].maxHp}`}`
       : '';
+    const batExtra = isFlashlightItem(id)
+      ? ` · ${tr('Заряд', 'Battery')}: ${Math.round(Math.max(0, Math.min(1, stack?.battery ?? 1)) * 100)}%`
+      : '';
+    const gunLightExtra =
+      isGun(id) && itemMods?.some((m) => isFlashlightMod(m))
+        ? ` · ${tr('Подствольный свет', 'Rail light')}: ${Math.round(Math.max(0, Math.min(1, inv.gun(id).lightBattery ?? 1)) * 100)}%`
+        : '';
     const info =
       describe(def) +
       magExtra +
       plateExtra +
+      batExtra +
+      gunLightExtra +
       (modNames ? ` · ${modNames}` : '') +
       (helmetHits !== null
         ? helmetBroken
@@ -1068,8 +1078,16 @@ export class InventoryPanel {
       const hp = id === 'plateBroken' ? 0 : (stack?.plateHp ?? maxHp);
       const cls = `cell__mag-fill${id === 'plateBroken' || hp <= 0 ? ' is-empty' : hp < maxHp * 0.5 ? ' is-low' : ''}`;
       cell.append(el('span', cls, id === 'plateBroken' || hp <= 0 ? '0%' : `${hp}/${maxHp}`));
+    } else if (isFlashlightItem(id)) {
+      const bat = Math.round(Math.max(0, Math.min(1, stack?.battery ?? 1)) * 100);
+      if (place.from === 'bag') cell.dataset.batUid = place.uid;
+      const cls = `cell__mag-fill${bat <= 0 ? ' is-empty' : bat < 40 ? ' is-low' : ''}`;
+      cell.append(el('span', cls, `${bat}%`));
     } else if (count > 1) {
       cell.append(el('span', 'cell__count', String(count)));
+    }
+    if (place.from === 'bag' && isGun(id) && mods?.some((m) => isFlashlightMod(m))) {
+      cell.dataset.batUid = place.uid;
     }
     cell.title = ITEMS[id].name;
     this.bindCell(cell, place);
@@ -1085,6 +1103,9 @@ export class InventoryPanel {
       const mods = slot === 'hand' && isGun(id) ? inv.guns[id]?.mods : undefined;
       cell.append(itemGraphic(id, mods));
       cell.title = ITEMS[id].name;
+      if (slot === 'hand' && isGun(id) && mods?.some((m) => isFlashlightMod(m))) {
+        cell.dataset.batGunSlot = '1';
+      }
       if (slot === 'head') {
         const broken = inv.wornHelmetHits >= HELMET_MAX_HITS || inv.wornDirt.head >= 1;
         if (broken) cell.classList.add('cell--broken');
@@ -1135,7 +1156,8 @@ export class InventoryPanel {
       row.append(el('span', 'inv__mod-slot', SLOT_NAMES[slot]));
       const on = inst.mods.find((m) => MODS[m].slot === slot) as ModId | undefined;
       if (on) {
-        const b = el('button', 'inv__btn inv__btn--small', `${MODS[on].name} ✕`);
+        const lightPct = isFlashlightMod(on) ? ` (${Math.round((inst.lightBattery ?? 1) * 100)}%)` : '';
+        const b = el('button', 'inv__btn inv__btn--small', `${MODS[on].name}${lightPct} ✕`);
         b.title = tr('Снять', 'Remove');
         b.addEventListener('click', (e) => {
           e.stopPropagation();
@@ -1148,10 +1170,14 @@ export class InventoryPanel {
       } else row.append(el('span', 'inv__mod-empty', tr('пусто', 'empty')));
       for (const m of MOD_IDS) {
         if (m === on || MODS[m].slot !== slot || !MOD_FITS[m].includes(id) || inv.count(m) === 0) continue;
-        const b = el('button', 'inv__btn inv__btn--small inv__btn--quiet', `+ ${MODS[m].name}`);
+        const bestLight = isFlashlightMod(m)
+          ? inv.stacks.filter((s) => s.id === m).sort((a, b) => (b.battery ?? 1) - (a.battery ?? 1))[0]
+          : undefined;
+        const batLabel = bestLight ? ` (${Math.round((bestLight.battery ?? 1) * 100)}%)` : '';
+        const b = el('button', 'inv__btn inv__btn--small inv__btn--quiet', `+ ${MODS[m].name}${batLabel}`);
         b.addEventListener('click', (e) => {
           e.stopPropagation();
-          inv.attachMod(id, m);
+          inv.attachMod(id, m, bestLight ? ensureStackUid(bestLight) : undefined);
           sfx.gunMech('magIn', 1.3);
           this.host.syncBody();
           this.render();
@@ -1275,6 +1301,16 @@ export class InventoryPanel {
         return;
       }
     }
+    if (dragId === 'batteries' && d.place.from === 'bag') {
+      for (const bCell of this.root.querySelectorAll<HTMLElement>('[data-bat-uid], [data-bat-gun-slot]')) {
+        bCell.classList.add('mag-compat-ok');
+      }
+      const batHit = document.elementFromPoint(e.clientX, e.clientY)?.closest<HTMLElement>('[data-bat-uid], [data-bat-gun-slot]');
+      if (batHit) {
+        batHit.classList.add('drop-hover');
+        return;
+      }
+    }
     this.dropAt(e.clientX, e.clientY)?.el.classList.add('drop-hover');
   }
 
@@ -1296,6 +1332,23 @@ export class InventoryPanel {
           } else {
             this.startMagLoad(d.place.uid, magHit.dataset.magUid, dragId as AmmoId);
           }
+          return;
+        }
+      }
+      if (dragId === 'batteries' && d.place.from === 'bag') {
+        const batHit = document.elementFromPoint(e.clientX, e.clientY)?.closest<HTMLElement>('[data-bat-uid], [data-bat-gun-slot]');
+        if (batHit) {
+          const inv = this.host.inventory;
+          const res = batHit.dataset.batGunSlot
+            ? inv.rechargeFlashlight(ITEMS.batteries.battery ?? 1, { gunSlot: true })
+            : inv.rechargeFlashlight(ITEMS.batteries.battery ?? 1, { uid: batHit.dataset.batUid });
+          if (res.ok) {
+            inv.removeByUid(d.place.uid, 1);
+            sfx.item('click');
+            this.host.syncBody();
+            this.ctx.hud.toast(`${tr('Фонарь заряжен', 'Flashlight charged')} (${Math.round(res.charge * 100)}%)`);
+          }
+          this.render();
           return;
         }
       }
@@ -1495,17 +1548,42 @@ export class InventoryPanel {
       return;
     }
     const { inventory, survival, player } = this.host;
+    if (place.id === 'flashlight') {
+      player.setFlashlight(!player.flashlightOn);
+      this.render();
+      return;
+    }
+    if (place.id === 'mod_flashlight_diy') {
+      const res = inventory.disassembleDiyLight(place.uid);
+      if (res.ok) {
+        sfx.item('move');
+        this.ctx.hud.toast(tr('Фонарик снят (скотч потерян)', 'Flashlight recovered (tape lost)'));
+        this.host.syncBody();
+      } else {
+        this.ctx.hud.toast(tr('Рюкзак переполнен', 'Backpack is full'));
+      }
+      this.render();
+      return;
+    }
     const def = ITEMS[place.id];
+    if (def.battery) {
+      const res = inventory.rechargeFlashlight(def.battery);
+      if (!res.ok) {
+        this.ctx.hud.toast(tr('Нет фонарика', 'No flashlight'));
+        return;
+      }
+      if (inventory.removeByUid(place.uid, 1) === 0) return;
+      sfx.item('pick');
+      this.host.syncBody();
+      this.ctx.hud.toast(`${tr('Фонарь заряжен', 'Flashlight charged')} (${Math.round(res.charge * 100)}%)`);
+      this.render();
+      return;
+    }
     if (inventory.removeByUid(place.uid, 1) === 0) return;
     sfx.item(def.kind === 'drink' ? 'drink' : def.kind === 'food' ? 'eat' : def.kind === 'medical' ? 'bandage' : 'pick');
-    if (def.battery) {
-      player.rechargeBattery(def.battery);
-      this.ctx.hud.toast(tr('Фонарь заряжен', 'Flashlight charged'));
-    } else {
-      this.ctx.hud.toast(survival.consume(def));
-      if (def.kind === 'medical') this.host.skills.add('firstAid', XP.heal);
-      if (def.bottle) inventory.add('emptyBottle', 1);
-    }
+    this.ctx.hud.toast(survival.consume(def));
+    if (def.kind === 'medical') this.host.skills.add('firstAid', XP.heal);
+    if (def.bottle) inventory.add('emptyBottle', 1);
     this.render();
   }
 
@@ -1574,6 +1652,7 @@ export class InventoryPanel {
           plateHp: target.plateHp,
           helmetHits: target.helmetHits,
           plate: target.plate,
+          battery: target.battery,
         }) > 0
       ) {
         this.host.containers.takeByUid(ref, uid, 1);
@@ -1729,6 +1808,7 @@ export class InventoryPanel {
           plateHp: s.plateHp,
           helmetHits: s.helmetHits,
           plate: s.plate,
+          battery: s.battery,
         });
         if (got > 0) {
           this.host.containers.takeByUid(ref, ensureStackUid(s), got);
@@ -1756,7 +1836,15 @@ export class InventoryPanel {
     const id = stack.id;
     const dirt = stack.dirt;
     const tint = stack.tint;
-    const mods = stack.mods;
+    const meta = {
+      ...(stack.mods?.length ? { mods: [...stack.mods] } : {}),
+      ...(stack.magAmmo !== undefined ? { magAmmo: stack.magAmmo } : {}),
+      ...(stack.magCaliber ? { magCaliber: stack.magCaliber } : {}),
+      ...(stack.plateHp !== undefined ? { plateHp: stack.plateHp } : {}),
+      ...(stack.helmetHits !== undefined ? { helmetHits: stack.helmetHits } : {}),
+      ...(stack.plate !== undefined ? { plate: stack.plate ? { ...stack.plate } : null } : {}),
+      ...(stack.battery !== undefined ? { battery: stack.battery } : {}),
+    };
     const corpse = this.host.containers.corpseOf(ref);
     const removed = this.host.inventory.removeByUid(place.uid, count);
     if (removed > 0) {
@@ -1766,12 +1854,13 @@ export class InventoryPanel {
           count: removed,
           ...(dirt !== undefined ? { dirt } : {}),
           ...(tint !== undefined ? { tint } : {}),
-          ...(mods?.length ? { mods: [...mods] } : {}),
+          ...meta,
         });
       } else {
-        this.host.containers.put(ref, id, removed, dirt, tint);
+        this.host.containers.put(ref, id, removed, dirt, tint, meta);
       }
       sfx.item(itemTransferSound(id));
+      this.host.syncBody();
     }
     this.selected = null;
     this.render();
@@ -1782,7 +1871,10 @@ export class InventoryPanel {
     const s = this.host.inventory.stackByUid(place.uid);
     if (s) {
       const id = s.id;
-      if (this.host.inventory.removeByUid(place.uid, s.count) > 0) sfx.item(itemTransferSound(id));
+      if (this.host.inventory.removeByUid(place.uid, s.count) > 0) {
+        sfx.item(itemTransferSound(id));
+        this.host.syncBody();
+      }
     }
     this.selected = null;
     this.render();

@@ -180,14 +180,20 @@ export class CollisionWorld implements ColliderSink {
       const list = this.grid.get(key);
       if (!list) return;
       const i = list.indexOf(id);
-      if (i >= 0) list.splice(i, 1);
+      if (i >= 0) {
+        const last = list.pop()!;
+        if (i < list.length) list[i] = last;
+      }
       if (list.length === 0) this.grid.delete(key);
     });
     if (cleanOwnerList) {
       const ownerIds = this.byOwner.get(b.owner);
       if (ownerIds) {
         const k = ownerIds.indexOf(id);
-        if (k >= 0) ownerIds.splice(k, 1);
+        if (k >= 0) {
+          const last = ownerIds.pop()!;
+          if (k < ownerIds.length) ownerIds[k] = last;
+        }
       }
     }
     this.boxes[id] = null;

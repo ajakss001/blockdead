@@ -23,6 +23,8 @@ export interface GunInst {
   jammed: boolean;
   /** Worn 0..1 (shots over durability). */
   wear: number;
+  /** Rail-mounted weapon light charge (0..1), transferred with mod_flashlight / mod_flashlight_diy. */
+  lightBattery?: number;
 }
 
 export function newInst(id: GunId, loaded = 0): GunInst {

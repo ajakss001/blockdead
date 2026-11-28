@@ -15,8 +15,12 @@ export const GUN_IDS: readonly GunId[] = ['pistol_g17', 'pistol_m1911', 'shotgun
 
 export type AmmoId = 'ammo_9mm' | 'ammo_45' | 'ammo_12' | 'ammo_556' | 'ammo_762' | 'ammo_308' | 'rocket_rpg';
 export type MagId = 'mag_g17' | 'mag_m1911' | 'mag_m4' | 'mag_ak';
-export type ModId = 'mod_suppressor' | 'mod_ext_mag_m4' | 'mod_ext_mag_ak' | 'mod_ext_mag_g17' | 'mod_flashlight';
-export const MOD_IDS: readonly ModId[] = ['mod_suppressor', 'mod_ext_mag_m4', 'mod_ext_mag_ak', 'mod_ext_mag_g17', 'mod_flashlight'];
+export type ModId = 'mod_suppressor' | 'mod_ext_mag_m4' | 'mod_ext_mag_ak' | 'mod_ext_mag_g17' | 'mod_flashlight' | 'mod_flashlight_diy';
+export const MOD_IDS: readonly ModId[] = ['mod_suppressor', 'mod_ext_mag_m4', 'mod_ext_mag_ak', 'mod_ext_mag_g17', 'mod_flashlight', 'mod_flashlight_diy'];
+/** True for any rail-mounted weapon light (factory or homemade taped flashlight). */
+export function isFlashlightMod(id: string | null | undefined): id is 'mod_flashlight' | 'mod_flashlight_diy' {
+  return id === 'mod_flashlight' || id === 'mod_flashlight_diy';
+}
 /** Where a module goes on the gun (one per slot). */
 export type ModSlot = 'muzzle' | 'mag' | 'rail';
 
@@ -256,6 +260,7 @@ export const MODS: Readonly<Record<ModId, ModConfig>> = {
   mod_ext_mag_ak: { name: 'Магазин AK на 40', slot: 'mag', weight: 0.35, note: 'AK: 40 патронов' },
   mod_ext_mag_g17: { name: 'Магазин G17 на 33', slot: 'mag', weight: 0.15, note: 'G17: 33 патрона' },
   mod_flashlight: { name: 'Подствольный фонарь', slot: 'rail', weight: 0.15, note: 'Светит, пока оружие в руках; ест батарейки' },
+  mod_flashlight_diy: { name: 'Самодельный подствольный фонарь', slot: 'rail', weight: 0.28, note: 'Фонарик на скотче под стволом; использует заряд батареи фонарика' },
 };
 
 /** What fits what. */
@@ -264,7 +269,8 @@ export const MOD_FITS: Readonly<Record<ModId, readonly GunId[]>> = {
   mod_ext_mag_m4: ['rifle_m4a1'],
   mod_ext_mag_ak: ['rifle_ak'],
   mod_ext_mag_g17: ['pistol_g17'],
-  mod_flashlight: ['pistol_g17', 'rifle_m4a1', 'rifle_ak', 'shotgun_pump'],
+  mod_flashlight: ['pistol_g17', 'pistol_m1911', 'rifle_m4a1', 'rifle_ak', 'shotgun_pump', 'rifle_hunting'],
+  mod_flashlight_diy: ['pistol_g17', 'pistol_m1911', 'rifle_m4a1', 'rifle_ak', 'shotgun_pump', 'rifle_hunting'],
 };
 /** Capacity with an extended magazine. */
 export const EXT_CAPACITY: Readonly<Partial<Record<ModId, number>>> = { mod_ext_mag_m4: 40, mod_ext_mag_ak: 40, mod_ext_mag_g17: 33 };
@@ -318,6 +324,10 @@ const MOD_TEXT: Readonly<Record<ModId, { name: [string, string]; note: [string, 
   mod_flashlight: {
     name: ['Подствольный фонарь', 'Weapon light'],
     note: ['Светит, пока оружие в руках; ест батарейки', 'Shines while held; uses batteries'],
+  },
+  mod_flashlight_diy: {
+    name: ['Самодельный подствольный фонарь', 'DIY Underbarrel Flashlight'],
+    note: ['Фонарик на скотче под стволом; использует заряд батареи фонарика', 'Taped handheld flashlight on weapon rail; uses its battery charge'],
   },
 };
 

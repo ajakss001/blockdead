@@ -1,0 +1,147 @@
+{
+  "models": [
+    {
+      "id": "airfield_radar_tower",
+      "file": "airfield_radar_tower.glb",
+      "srcTriangles": 3470,
+      "triangles": 610,
+      "bytes": 27340
+    },
+    {
+      "id": "building_breach_frame",
+      "file": "building_breach_frame.glb",
+      "srcTriangles": 3410,
+      "triangles": 583,
+      "bytes": 18936
+    },
+    {
+      "id": "charred_rubble_pile",
+      "file": "charred_rubble_pile.glb",
+      "srcTriangles": 3418,
+      "triangles": 596,
+      "bytes": 12240
+    },
+    {
+      "id": "collapsed_concrete_slab",
+      "file": "collapsed_concrete_slab.glb",
+      "srcTriangles": 3499,
+      "triangles": 629,
+      "bytes": 18984
+    },
+    {
+      "id": "collapsed_crane_boom",
+      "file": "collapsed_crane_boom.glb",
+      "srcTriangles": 6300,
+      "triangles": 1032,
+      "bytes": 35480
+    },
+    {
+      "id": "concrete_rubble_mound",
+      "file": "concrete_rubble_mound.glb",
+      "srcTriangles": 3474,
+      "triangles": 613,
+      "bytes": 18048
+    },
+    {
+      "id": "crashed_boeing_fuselage",
+      "file": "crashed_boeing_fuselage.glb",
+      "srcTriangles": 8973,
+      "triangles": 1037,
+      "bytes": 31976
+    },
+    {
+      "id": "crashed_plane_wing",
+      "file": "crashed_plane_wing.glb",
+      "srcTriangles": 7473,
+      "triangles": 1025,
+      "bytes": 27756
+    },
+    {
+      "id": "crash_skid_trench",
+      "file": "crash_skid_trench.glb",
+      "srcTriangles": 5467,
+      "triangles": 982,
+      "bytes": 20292
+    },
+    {
+      "id": "emergency_gear_scatter",
+      "file": "emergency_gear_scatter.glb",
+      "srcTriangles": 3475,
+      "triangles": 611,
+      "bytes": 28360
+    },
+    {
+      "id": "fuel_barrel_cluster",
+      "file": "fuel_barrel_cluster.glb",
+      "srcTriangles": 3500,
+      "triangles": 630,
+      "bytes": 26100
+    },
+    {
+      "id": "giant_trash_mound",
+      "file": "giant_trash_mound.glb",
+      "srcTriangles": 3445,
+      "triangles": 602,
+      "bytes": 20864
+    },
+    {
+      "id": "military_barbed_barrier",
+      "file": "military_barbed_barrier.glb",
+      "srcTriangles": 3483,
+      "triangles": 625,
+      "bytes": 21516
+    },
+    {
+      "id": "military_chainlink_fence",
+      "file": "military_chainlink_fence.glb",
+      "srcTriangles": 2350,
+      "triangles": 413,
+      "bytes": 26688
+    },
+    {
+      "id": "military_watchtower",
+      "file": "military_watchtower.glb",
+      "srcTriangles": 3490,
+      "triangles": 628,
+      "bytes": 24224
+    },
+    {
+      "id": "plane_debris_cluster",
+      "file": "plane_debris_cluster.glb",
+      "srcTriangles": 3488,
+      "triangles": 616,
+      "bytes": 20096
+    },
+    {
+      "id": "razor_wire_coil",
+      "file": "razor_wire_coil.glb",
+      "srcTriangles": 1503,
+      "triangles": 265,
+      "bytes": 21488
+    },
+    {
+      "id": "road_sinkhole_crater",
+      "file": "road_sinkhole_crater.glb",
+      "srcTriangles": 7499,
+      "triangles": 1042,
+      "bytes": 29052
+    },
+    {
+      "id": "sniper_nest_camp",
+      "file": "sniper_nest_camp.glb",
+      "srcTriangles": 3431,
+      "triangles": 610,
+      "bytes": 24256
+    },
+    {
+      "id": "tower_crane_cab",
+      "file": "tower_crane_cab.glb",
+      "srcTriangles": 3479,
+      "triangles": 615,
+      "bytes": 30152
+    }
+  ],
+  "totalBytes": 483848,
+  "totalSrcTris": 84627,
+  "totalLodTris": 13764
+}

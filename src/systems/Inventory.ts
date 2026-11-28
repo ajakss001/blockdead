@@ -3,6 +3,7 @@ import {
   BACKPACK_CAPACITY,
   type BagSection,
   ensureStackUid,
+  isFlashlightItem,
   isMagItem,
   isPlateItem,
   type ItemId,
@@ -16,7 +17,7 @@ import {
   WEAR_SLOTS,
   type WearSlot,
 } from '../data/items';
-import { type AmmoId, GUNS, type GunId, isGun, MOD_FITS, MOD_IDS, MODS, type ModId } from '../weapons/guns';
+import { type AmmoId, GUNS, type GunId, isFlashlightMod, isGun, MOD_FITS, MOD_IDS, MODS, type ModId } from '../weapons/guns';
 import { type GunInst, newInst } from '../weapons/gunState';
 import { defaultPlateForVest } from './Armor';
 
@@ -40,6 +41,7 @@ export interface StackMeta {
   plateHp?: number;
   helmetHits?: number;
   plate?: ArmorPlateState | null;
+  battery?: number;
 }
 
 export interface AddItemMeta extends StackMeta {
@@ -233,6 +235,8 @@ export class Inventory {
         if (cal) s.magCaliber = cal;
       } else if (isPlateItem(id)) {
         s.plateHp = meta?.plateHp !== undefined ? Math.max(0, meta.plateHp) : PLATE_SPECS[id].maxHp;
+      } else if (isFlashlightItem(id)) {
+        s.battery = meta?.battery !== undefined ? Math.max(0, Math.min(1, meta.battery)) : 1;
       }
       if (meta?.helmetHits !== undefined) s.helmetHits = meta.helmetHits;
       if (meta?.plate !== undefined) s.plate = meta.plate ? { ...meta.plate } : null;
@@ -349,17 +353,36 @@ export class Inventory {
     for (const s of this.stacks) if (s.id === gun) s.mods = [...mods];
   }
 
-  /** A mod from the bag onto a gun (the one already in that slot back into the bag). */
-  attachMod(gun: GunId, mod: ModId): boolean {
-    if (!MOD_FITS[mod].includes(gun) || this.count(mod) === 0) return false;
+  /** A mod from the bag onto a gun (the one already in that slot back into the bag, preserving light battery). */
+  attachMod(gun: GunId, mod: ModId, modUid?: string): boolean {
+    if (!MOD_FITS[mod].includes(gun)) return false;
+    let modStack: ItemStack | undefined;
+    if (modUid) {
+      const cand = this.stackByUid(modUid);
+      if (cand && cand.id === mod) modStack = cand;
+    } else if (isFlashlightMod(mod)) {
+      for (const s of this.stacks) {
+        if (s.id !== mod) continue;
+        if (!modStack || (s.battery ?? 1) > (modStack.battery ?? 1)) modStack = s;
+      }
+    } else {
+      modStack = this.stacks.find((s) => s.id === mod);
+    }
+    if (!modStack) return false;
+
     const inst = this.gun(gun);
     const old = inst.mods.find((m) => MODS[m].slot === MODS[mod].slot);
-    this.remove(mod, 1);
+    const inBattery = isFlashlightMod(mod) ? Math.max(0, Math.min(1, modStack.battery ?? 1)) : undefined;
+    const oldBattery = old && isFlashlightMod(old) ? Math.max(0, Math.min(1, inst.lightBattery ?? 1)) : undefined;
+
+    this.removeByUid(ensureStackUid(modStack), 1);
     if (old) {
       inst.mods = inst.mods.filter((m) => m !== old);
-      this.add(old, 1);
+      if (isFlashlightMod(old)) delete inst.lightBattery;
+      this.add(old, 1, 0, undefined, undefined, oldBattery !== undefined ? { battery: oldBattery } : undefined);
     }
     inst.mods.push(mod);
+    if (inBattery !== undefined) inst.lightBattery = inBattery;
     this.syncGunStackMods(gun);
     this.version++;
     return true;
@@ -367,11 +390,150 @@ export class Inventory {
 
   detachMod(gun: GunId, mod: ModId): boolean {
     const inst = this.gun(gun);
-    if (!inst.mods.includes(mod) || this.add(mod, 1) === 0) return false;
+    if (!inst.mods.includes(mod)) return false;
+    if (isFlashlightMod(mod)) {
+      const bat = Math.max(0, Math.min(1, inst.lightBattery ?? 1));
+      if (this.add(mod, 1, 0, undefined, undefined, { battery: bat }) === 0) return false;
+      delete inst.lightBattery;
+    } else if (this.add(mod, 1) === 0) {
+      return false;
+    }
     inst.mods = inst.mods.filter((m) => m !== mod);
     this.syncGunStackMods(gun);
     this.version++;
     return true;
+  }
+
+  /** Best carried handheld flashlight stack (prefers non-empty highest battery). */
+  activeFlashlightStack(): ItemStack | null {
+    let best: ItemStack | null = null;
+    for (const s of this.stacks) {
+      if (s.id !== 'flashlight') continue;
+      if (!best || (s.battery ?? 1) > (best.battery ?? 1)) best = s;
+    }
+    return best;
+  }
+
+  /** Equipped firearm in hand with a rail-mounted weapon light (`mod_flashlight` or `mod_flashlight_diy`). */
+  equippedGunLight(): { gunId: GunId; inst: GunInst; modId: ModId } | null {
+    if (!this.hand || !isGun(this.hand)) return null;
+    const inst = this.gun(this.hand);
+    const modId = inst.mods.find((m) => isFlashlightMod(m));
+    return modId ? { gunId: this.hand, inst, modId } : null;
+  }
+
+  hasHandheldFlashlight(): boolean {
+    return this.stacks.some((s) => s.id === 'flashlight');
+  }
+
+  /** Effective illumination source, gun-blocking status, and active battery charge (0..1). */
+  activeLightStatus(): { hasAny: boolean; blockedByGun: boolean; source: 'gun' | 'hand' | 'none'; charge: number } {
+    const gl = this.equippedGunLight();
+    if (gl) {
+      return { hasAny: true, blockedByGun: false, source: 'gun', charge: Math.max(0, Math.min(1, gl.inst.lightBattery ?? 1)) };
+    }
+    const hs = this.activeFlashlightStack();
+    if (this.hand && isGun(this.hand)) {
+      return {
+        hasAny: hs !== null,
+        blockedByGun: true,
+        source: 'none',
+        charge: hs ? Math.max(0, Math.min(1, hs.battery ?? 1)) : 0,
+      };
+    }
+    if (hs) {
+      return { hasAny: true, blockedByGun: false, source: 'hand', charge: Math.max(0, Math.min(1, hs.battery ?? 1)) };
+    }
+    return { hasAny: false, blockedByGun: false, source: 'none', charge: 0 };
+  }
+
+  /** Drains battery on the active weapon rail light or handheld flashlight. Returns remaining charge (0..1). */
+  drainActiveLight(delta: number): number {
+    const gl = this.equippedGunLight();
+    if (gl) {
+      const cur = gl.inst.lightBattery ?? 1;
+      const next = Math.max(0, cur - delta);
+      gl.inst.lightBattery = next;
+      return next;
+    }
+    const hs = this.activeFlashlightStack();
+    if (!hs) return 0;
+    const cur = hs.battery ?? 1;
+    const next = Math.max(0, cur - delta);
+    hs.battery = next;
+    return next;
+  }
+
+  /** Recharges a specific flashlight/rail light or the best active/most-depleted light owned. */
+  rechargeFlashlight(amount: number, target?: { uid?: string; gunSlot?: boolean }): { ok: boolean; charge: number; reason?: string } {
+    const gl = this.equippedGunLight();
+    if (target?.gunSlot) {
+      if (!gl) return { ok: false, charge: 0, reason: 'no_flashlight' };
+      gl.inst.lightBattery = Math.min(1, Math.max(0, (gl.inst.lightBattery ?? 1) + amount));
+      this.version++;
+      return { ok: true, charge: gl.inst.lightBattery };
+    }
+    if (target?.uid) {
+      const s = this.stackByUid(target.uid);
+      if (s && isFlashlightItem(s.id)) {
+        s.battery = Math.min(1, Math.max(0, (s.battery ?? 1) + amount));
+        this.version++;
+        return { ok: true, charge: s.battery };
+      }
+      if (s && isGun(s.id)) {
+        const inst = this.gun(s.id);
+        if (!inst.mods.some((m) => isFlashlightMod(m))) return { ok: false, charge: 0, reason: 'no_flashlight' };
+        inst.lightBattery = Math.min(1, Math.max(0, (inst.lightBattery ?? 1) + amount));
+        this.version++;
+        return { ok: true, charge: inst.lightBattery };
+      }
+      return { ok: false, charge: 0, reason: 'no_flashlight' };
+    }
+
+    if (gl && (gl.inst.lightBattery ?? 1) < 0.999) {
+      gl.inst.lightBattery = Math.min(1, Math.max(0, (gl.inst.lightBattery ?? 1) + amount));
+      this.version++;
+      return { ok: true, charge: gl.inst.lightBattery };
+    }
+    let lowestStack: ItemStack | null = null;
+    for (const s of this.stacks) {
+      if (!isFlashlightItem(s.id)) continue;
+      if (!lowestStack || (s.battery ?? 1) < (lowestStack.battery ?? 1)) lowestStack = s;
+    }
+    if (lowestStack && ((lowestStack.battery ?? 1) < 0.999 || !gl)) {
+      lowestStack.battery = Math.min(1, Math.max(0, (lowestStack.battery ?? 1) + amount));
+      this.version++;
+      return { ok: true, charge: lowestStack.battery };
+    }
+    for (const s of this.stacks) {
+      if (!isGun(s.id)) continue;
+      const inst = this.gun(s.id);
+      if (inst.mods.some((m) => isFlashlightMod(m))) {
+        inst.lightBattery = Math.min(1, Math.max(0, (inst.lightBattery ?? 1) + amount));
+        this.version++;
+        return { ok: true, charge: inst.lightBattery };
+      }
+    }
+    if (gl) {
+      gl.inst.lightBattery = Math.min(1, Math.max(0, (gl.inst.lightBattery ?? 1) + amount));
+      this.version++;
+      return { ok: true, charge: gl.inst.lightBattery };
+    }
+    return { ok: false, charge: 0, reason: 'no_flashlight' };
+  }
+
+  /** Disassembles `mod_flashlight_diy` back into handheld `flashlight` with exact battery charge (tape lost). */
+  disassembleDiyLight(uid: string): { ok: boolean; battery: number } {
+    const s = this.stackByUid(uid);
+    if (!s || s.id !== 'mod_flashlight_diy') return { ok: false, battery: 0 };
+    const bat = Math.max(0, Math.min(1, s.battery ?? 1));
+    const bagZone = s.bagZone;
+    this.removeByUid(uid, 1);
+    if (this.add('flashlight', 1, 0, undefined, undefined, { battery: bat, bagZone }) === 0) {
+      this.add('mod_flashlight_diy', 1, 0, undefined, undefined, { battery: bat, bagZone });
+      return { ok: false, battery: bat };
+    }
+    return { ok: true, battery: bat };
   }
 
   /** Dirt of the piece `remove(id, 1)` would take (the last stack of it), 0 if none. */
@@ -559,6 +721,7 @@ export class Inventory {
       if (s.plateHp !== undefined) m.plateHp = s.plateHp;
       if (s.helmetHits !== undefined) m.helmetHits = s.helmetHits;
       if (s.plate !== undefined) m.plate = s.plate ? { ...s.plate } : null;
+      if (s.battery !== undefined) m.battery = s.battery;
       return Object.keys(m).length > 0 ? m : null;
     });
     return {
@@ -597,6 +760,7 @@ export class Inventory {
         if (meta.plate !== undefined && (meta.plate === null || (PLATE_IDS as readonly string[]).includes(meta.plate.id))) {
           s.plate = meta.plate;
         }
+        if (meta.battery !== undefined) s.battery = Math.max(0, Math.min(1, meta.battery));
       }
       if (isMagItem(id) && s.magAmmo === undefined) {
         s.magAmmo = magCapacityOf(id);
@@ -605,6 +769,9 @@ export class Inventory {
       }
       if (isPlateItem(id) && s.plateHp === undefined) {
         s.plateHp = PLATE_SPECS[id].maxHp;
+      }
+      if (isFlashlightItem(id) && s.battery === undefined) {
+        s.battery = 1;
       }
       ensureStackUid(s);
       this.stacks.push(s);

@@ -26,6 +26,8 @@
     "test:p0": "node tools/vite-run.mjs src/debug/p0FixTest.ts",
     "test:p1a": "node tools/vite-run.mjs src/debug/p1aTest.ts",
     "test:p1b": "node tools/vite-run.mjs src/debug/p1bTest.ts",
+    "test:p2": "node tools/vite-run.mjs src/debug/p2Test.ts",
+    "test:perf": "node tools/vite-run.mjs src/debug/perfBench.ts",
     "test:reload-seq": "node tools/vite-run.mjs src/debug/reloadSeqTest.ts",
     "test:gear": "node tools/vite-run.mjs src/debug/gearTest.ts",
     "test:zombies": "node tools/vite-run.mjs src/debug/zombieTest.ts",

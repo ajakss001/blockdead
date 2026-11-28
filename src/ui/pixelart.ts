@@ -639,12 +639,25 @@ const GUN_DRAW: Partial<Record<ItemId, (s: Sprite) => void>> = {
     s.line(1, 13, 3, 11, G.metal, 3);
     s.dot(13, 2, 0x1e1f1d);
   },
+  flashlight: (s) => {
+    s.rect(4, 6, 7, 4, G.poly);
+    s.rect(11, 5, 3, 6, G.polyLight);
+    s.rect(14, 6, 1, 4, 0xd8cda0);
+    s.dot(7, 5, 0xc83e32);
+  },
   mod_flashlight: (s) => {
     s.rect(3, 6, 8, 4, G.poly);
     s.rect(11, 5, 3, 6, G.polyLight);
     s.rect(14, 6, 1, 4, 0xb8b8a8); // lens
     s.rect(4, 4, 6, 2, G.blued); // rail clamp
     s.dot(6, 10, G.metal); // button
+  },
+  mod_flashlight_diy: (s) => {
+    s.rect(3, 6, 8, 4, G.poly);
+    s.rect(11, 5, 3, 6, G.polyLight);
+    s.rect(14, 6, 1, 4, 0xd8cda0);
+    s.rect(4, 5, 2, 6, G.metal); // duct tape strap 1
+    s.rect(9, 5, 2, 6, G.metal); // duct tape strap 2
   },
   storyScanner: (s) => {
     s.rect(4, 3, 8, 11, 0x2c3a4a);

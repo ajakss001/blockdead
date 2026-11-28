@@ -101,10 +101,15 @@ export class Player {
   onStrike: ((item: string) => boolean) | null = null;
   /** The blow lands on the world (not a zombie) at a point: a car there may start wailing. */
   onStrikeWorld: ((x: number, y: number, z: number, item: string, glassOwner?: number) => void) | null = null;
+  /** Optional battery-drain hook synced with carried flashlight / rail light item state. */
+  onDrainBattery: ((delta: number) => number) | null = null;
+  /** Optional hook querying whether the player holds/has any flashlight & its current battery charge. */
+  getLightStatus: (() => { hasAny: boolean; blockedByGun: boolean; source: 'gun' | 'hand' | 'none'; charge: number }) | null = null;
   private readonly worldMeshCache: { mesh: Mesh; box: Box3 }[] = [];
   private readonly surfaceTargets: Mesh[] = [];
   private worldMeshCacheCount = -1;
   private worldMeshCacheAt = -1e9;
+  private worldMeshDirty = true;
 
   /** Dead: the scene's death camera has the view; no arms, no body, no input. */
   private dead = false;
@@ -189,8 +194,9 @@ export class Player {
     const input = this.ctx.input;
     if (input.consumePressed('flashlight')) this.setFlashlight(!this.flashlightOn);
     if (this.flashlightOn && !this.viewmodel.lightBlocked) {
-      this.battery = Math.max(0, this.battery - dt / BATTERY_LIFE);
-      if (this.battery === 0) {
+      this.battery = this.onDrainBattery ? this.onDrainBattery(dt / BATTERY_LIFE) : Math.max(0, this.battery - dt / BATTERY_LIFE);
+      if (this.battery <= 0) {
+        this.battery = 0;
         this.setFlashlight(false);
         this.ctx.hud.toast(tr('Батарейка села', 'Battery died'));
       }
@@ -240,28 +246,46 @@ export class Player {
     this.onStrikeWorld?.(o.x + d.x * at, o.y + d.y * at, o.z + d.z * at, item, det?.glass && !det.door ? det.owner : undefined);
   }
 
+  /** Marks chunk/interior AABB surface cache stale after terrain or interior streaming changes. */
+  invalidateSurfaceCache(): void {
+    this.worldMeshDirty = true;
+  }
+
   /** Pre-build the spatial chunk/interior AABB cache during loading/prewarm so the first shot never stalls computing bounds. */
   warmSurfaceCache(): void {
     this.worldMeshCacheCount = -1;
+    this.worldMeshDirty = true;
     this.refreshWorldMeshCache();
   }
 
   private refreshWorldMeshCache(): void {
     const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
     const count = this.scene.children.length;
-    if (count === this.worldMeshCacheCount && now - this.worldMeshCacheAt < 500) return;
+    if (!this.worldMeshDirty && (count === this.worldMeshCacheCount || now - this.worldMeshCacheAt < 2000)) return;
+    this.worldMeshDirty = false;
     this.worldMeshCacheCount = count;
     this.worldMeshCacheAt = now;
     this.worldMeshCache.length = 0;
-    this.scene.traverse((obj) => {
-      const m = obj as Mesh;
-      if (!m.isMesh || !/^(chunk|interior)/.test(obj.name)) return;
+    const collectMesh = (m: Mesh) => {
       if (!m.geometry.boundingBox) m.geometry.computeBoundingBox();
       if (!m.geometry.boundingBox) return;
       m.updateWorldMatrix(true, false);
       const box = new Box3().copy(m.geometry.boundingBox).applyMatrix4(m.matrixWorld);
       this.worldMeshCache.push({ mesh: m, box });
-    });
+    };
+    const top = this.scene.children;
+    for (let i = 0; i < top.length; i++) {
+      const child = top[i];
+      if (!/^(chunk|interior)/.test(child.name)) continue;
+      if ((child as Mesh).isMesh) {
+        collectMesh(child as Mesh);
+      } else {
+        for (let k = 0; k < child.children.length; k++) {
+          const sub = child.children[k] as Mesh;
+          if (sub.isMesh && /^(chunk|interior)/.test(sub.name)) collectMesh(sub);
+        }
+      }
+    }
   }
 
   /**
@@ -454,15 +478,22 @@ export class Player {
   }
 
   /** F: the thumb clicks the button. A dead battery gives only a weak flash. */
-  private setFlashlight(on: boolean): void {
+  setFlashlight(on: boolean): void {
+    const status = this.getLightStatus?.();
+    if (status) this.battery = status.charge;
     sfx.item('click');
     this.viewmodel.click();
+    if (on && status && !status.hasAny) {
+      this.flashlightOn = false;
+      this.ctx.hud.toast(tr('Нет фонарика', 'No flashlight'));
+      return;
+    }
     if (on && this.battery <= 0) {
       this.flashT = 0.12;
       this.ctx.hud.toast(tr('Нужны батарейки', 'Need batteries'));
       return;
     }
-    if (on && this.viewmodel.lightBlocked)
+    if (on && (status?.blockedByGun ?? this.viewmodel.lightBlocked))
       this.ctx.hud.toast(tr('Руки на оружии: светит только подствольный фонарь', 'Hands on weapon: only a weapon light can shine'));
     this.flashlightOn = on;
     this.dropT = 0;
@@ -539,9 +570,9 @@ export class Player {
     }
     if (L.castShadow) {
       this.shadowAccum += dt;
-      const moved = this.camera.position.distanceToSquared(this.lastShadowPos) > 0.000225;
-      const turned = this.beam.dot(this.lastShadowDir) < 0.99998;
-      if (moved || turned || this.shadowAccum >= 0.066) {
+      const moved = this.camera.position.distanceToSquared(this.lastShadowPos) > 0.0025;
+      const turned = this.beam.dot(this.lastShadowDir) < 0.9994;
+      if (((moved || turned) && this.shadowAccum >= 0.033) || this.shadowAccum >= 0.25) {
         L.shadow.needsUpdate = true;
         this.lastShadowPos.copy(this.camera.position);
         this.lastShadowDir.copy(this.beam);

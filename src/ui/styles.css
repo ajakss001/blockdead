@@ -2533,7 +2533,8 @@ body.in-vehicle .prompt {
   right: 22%;
   top: 52%;
 }
-.icon-mod-part--rail.icon-mod-part--pistol_g17 {
+.icon-mod-part--rail.icon-mod-part--pistol_g17,
+.icon-mod-part--rail.icon-mod-part--pistol_m1911 {
   width: 28%;
   height: 24%;
   right: 16%;

@@ -17,7 +17,7 @@ import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.j
 import { grim } from '../style/palette';
 import { gunSockets, type GunSockets, type V3 } from './gunFrame';
 import { HINTS } from './gunHints';
-import { type GunId, MODS, MOD_FITS, type ModId } from './guns';
+import { type GunId, isFlashlightMod, MODS, MOD_FITS, type ModId } from './guns';
 
 /**
  * A firearm's model in the gun frame (weapons/gunFrame), with the parts that move on their own as children
@@ -181,6 +181,8 @@ function modStandIn(id: ModId): BufferGeometry {
       return new CylinderGeometry(0.017, 0.017, 0.165, 10).rotateX(Math.PI / 2).translate(0, 0, -0.0825);
     case 'mod_flashlight':
       return new CylinderGeometry(0.014, 0.016, 0.11, 10).rotateX(Math.PI / 2).translate(0, -0.016, 0);
+    case 'mod_flashlight_diy':
+      return new CylinderGeometry(0.015, 0.017, 0.145, 10).rotateX(Math.PI / 2).translate(0, -0.017, -0.01);
     default:
       return box(0.024, 0.25, 0.07, [0, -0.125, 0]);
   }
@@ -593,13 +595,23 @@ export class GunModel {
     if (MODS[id].slot === 'mag') this.parts.mag.add(holder);
     else this.root.add(holder);
     if (id === 'mod_suppressor') holder.position.set(...s.muzzle);
-    else if (id === 'mod_flashlight') holder.position.set(...s.light);
+    else if (isFlashlightMod(id)) holder.position.set(...s.light);
     const fill = (geo: BufferGeometry, map: Texture | null, alignWell = false, topGeo?: BufferGeometry) => {
       holder.clear();
-      const mat = material(`${id}:${map ? 't' : 'c'}`, id === 'mod_flashlight' ? STEEL : POLY, map);
+      const mat = material(`${id}:${map ? 't' : 'c'}`, isFlashlightMod(id) ? STEEL : POLY, map);
       const mesh = new Mesh(geo, mat);
       if (alignWell && id.startsWith('mod_ext_mag')) this.applyMagWellTransform(mesh);
       holder.add(mesh);
+      if (id === 'mod_flashlight_diy' && !map) {
+        // Two silver-grey duct tape straps wrapping the DIY light & warm lens cap so it reads clearly in 1p/3p.
+        const tapeMat = material('mod_flashlight_diy:tape', 0x8c9298, null);
+        const lensMat = material('mod_flashlight_diy:lens', 0xd8cda0, null, 0x262010);
+        for (const zOff of [-0.042, 0.024]) {
+          const strap = new Mesh(new CylinderGeometry(0.0175, 0.0175, 0.022, 10).rotateX(Math.PI / 2).translate(0, -0.014, zOff), tapeMat);
+          holder.add(strap);
+        }
+        holder.add(new Mesh(new CylinderGeometry(0.0145, 0.0145, 0.006, 10).rotateX(Math.PI / 2).translate(0, -0.017, -0.082), lensMat));
+      }
       if (topGeo) {
         const topMesh = new Mesh(topGeo, mat);
         if (alignWell && id.startsWith('mod_ext_mag')) this.applyMagWellTransform(topMesh);

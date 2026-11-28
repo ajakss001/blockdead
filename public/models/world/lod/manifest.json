@@ -213,12 +213,12 @@
     {
       "id": "fire_escape_smart_top",
       "file": "fire_escape_smart_top.glb",
-      "srcTriangles": 15582,
-      "triangles": 2336,
-      "bytes": 46064
+      "srcTriangles": 2649,
+      "triangles": 397,
+      "bytes": 17196
     }
   ],
-  "totalBytes": 1536608,
-  "totalSrcTris": 397764,
-  "totalLodTris": 59075
+  "totalBytes": 1507740,
+  "totalSrcTris": 384831,
+  "totalLodTris": 57136
 }

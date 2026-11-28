@@ -23,6 +23,8 @@ export const RENDERED_ITEM_ICONS: readonly ItemId[] = [
   "plateComposite",
   "plateBroken",
   "mod_flashlight",
+  "flashlight",
+  "mod_flashlight_diy",
   "knife",
   "hammer",
   "axe",
@@ -140,6 +142,14 @@ export const ITEM_GRID_SPANS: Partial<Record<ItemId, readonly [number, number]>>
     1
   ],
   "mod_flashlight": [
+    2,
+    1
+  ],
+  "flashlight": [
+    1,
+    1
+  ],
+  "mod_flashlight_diy": [
     2,
     1
   ],

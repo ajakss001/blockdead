@@ -275,12 +275,32 @@ export class Containers {
     return out;
   }
 
-  put(ref: ContainerRef, id: ItemId, count: number, dirt?: number, tint?: number): void {
+  put(
+    ref: ContainerRef,
+    id: ItemId,
+    count: number,
+    dirt?: number,
+    tint?: number,
+    meta?: Pick<ItemStack, 'mods' | 'magAmmo' | 'magCaliber' | 'plateHp' | 'helmetHits' | 'plate' | 'battery'>,
+  ): void {
     const items = this.contents(ref);
-    // Clothing stays one piece per stack, with its own dirt.
-    if (dirt !== undefined) {
+    const hasMeta = !!meta && Object.keys(meta).length > 0;
+    // Clothing and stateful single-piece items keep one entry per piece.
+    if (dirt !== undefined || hasMeta) {
       for (let n = 0; n < count; n++) {
-        const st: ItemStack = tint !== undefined ? { id, count: 1, dirt, tint } : { id, count: 1, dirt };
+        const st: ItemStack = {
+          id,
+          count: 1,
+          ...(dirt !== undefined ? { dirt } : {}),
+          ...(tint !== undefined ? { tint } : {}),
+          ...(meta?.mods?.length ? { mods: [...meta.mods] } : {}),
+          ...(meta?.magAmmo !== undefined ? { magAmmo: meta.magAmmo } : {}),
+          ...(meta?.magCaliber ? { magCaliber: meta.magCaliber } : {}),
+          ...(meta?.plateHp !== undefined ? { plateHp: meta.plateHp } : {}),
+          ...(meta?.helmetHits !== undefined ? { helmetHits: meta.helmetHits } : {}),
+          ...(meta?.plate !== undefined ? { plate: meta.plate ? { ...meta.plate } : null } : {}),
+          ...(meta?.battery !== undefined ? { battery: meta.battery } : {}),
+        };
         ensureStackUid(st);
         items.push(st);
       }

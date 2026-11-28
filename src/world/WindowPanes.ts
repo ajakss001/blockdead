@@ -272,6 +272,7 @@ function buildCrackAtlasCanvas(): HTMLCanvasElement | null {
 export class WindowPanes {
   private readonly byOwner = new Map<number, PaneEntry>();
   private readonly byChunk = new Map<number, number[]>();
+  private readonly crackedSet = new Set<PaneEntry>();
   private readonly brokenKeys = new Set<string>();
   private readonly crackedKeys = new Map<string, { hits: number; variant: number; uv: [number, number, number, number] }>();
   private nextId = 1;
@@ -362,6 +363,7 @@ export class WindowPanes {
     for (const [owner, entry] of this.byOwner) {
       if (this.brokenKeys.has(entry.key) && entry.stage < 2) {
         entry.stage = 2;
+        this.crackedSet.delete(entry);
         this.crackedKeys.delete(entry.key);
         this.world.removeOwner(owner);
         this.dirty = true;
@@ -399,7 +401,7 @@ export class WindowPanes {
       const pattern = cracked ?? { hits: 0, ...computeCrackPattern(s) };
       const owner = WINDOW_OWNER_BASE + this.nextId++;
       owners.push(owner);
-      this.byOwner.set(owner, {
+      const entry: PaneEntry = {
         owner,
         chunkKey,
         spot: s,
@@ -408,7 +410,9 @@ export class WindowPanes {
         hits: pattern.hits,
         variant: pattern.variant,
         uv: pattern.uv,
-      });
+      };
+      this.byOwner.set(owner, entry);
+      if (cracked) this.crackedSet.add(entry);
       const rayOnly = Boolean(this.overlapsActor?.(s));
       this.world.owner = owner;
       this.world.addBox(s.cx - s.sx * 0.5, s.cz - s.sz * 0.5, s.cx + s.sx * 0.5, s.cz + s.sz * 0.5, s.cy - s.sy * 0.5, s.cy + s.sy * 0.5, true, false, false, rayOnly);
@@ -428,6 +432,7 @@ export class WindowPanes {
       if (entry && entry.stage < 2) {
         this.world.removeOwner(owner);
       }
+      if (entry) this.crackedSet.delete(entry);
       this.byOwner.delete(owner);
     }
     this.byChunk.delete(chunkKey);
@@ -445,6 +450,7 @@ export class WindowPanes {
     entry.hits++;
     if (entry.hits > 2) {
       entry.stage = 2;
+      this.crackedSet.delete(entry);
       this.brokenKeys.add(entry.key);
       this.crackedKeys.delete(entry.key);
       this.world.removeOwner(owner);
@@ -459,6 +465,7 @@ export class WindowPanes {
       entry.variant = pat.variant;
       entry.uv = pat.uv;
       entry.stage = 1;
+      this.crackedSet.add(entry);
     }
     this.crackedKeys.set(entry.key, { hits: entry.hits, variant: entry.variant, uv: entry.uv });
     if (newlyCracked) {
@@ -473,6 +480,7 @@ export class WindowPanes {
     const entry = this.byOwner.get(owner);
     if (!entry || entry.stage >= 2) return null;
     entry.stage = 2;
+    this.crackedSet.delete(entry);
     this.brokenKeys.add(entry.key);
     this.crackedKeys.delete(entry.key);
     this.world.removeOwner(owner);
@@ -485,14 +493,15 @@ export class WindowPanes {
   /** Shatters any Stage 1 spiderweb-cracked panes touched by a moving body cylinder (player/bot). */
   shatterCrackedNear(x: number, y: number, z: number, radius: number, height = 1.75): WindowPaneSpot[] {
     const broken: WindowPaneSpot[] = [];
-    for (const entry of this.byOwner.values()) {
-      if (entry.stage !== 1) continue;
+    if (this.crackedSet.size === 0) return broken;
+    for (const entry of this.crackedSet) {
       const s = entry.spot;
       if (y + height < s.cy - s.sy * 0.5 || y > s.cy + s.sy * 0.5) continue;
       const hx = Math.max(0.16, s.sx * 0.5) + radius + 0.14;
       const hz = Math.max(0.16, s.sz * 0.5) + radius + 0.14;
       if (Math.abs(x - s.cx) <= hx && Math.abs(z - s.cz) <= hz) {
         entry.stage = 2;
+        this.crackedSet.delete(entry);
         this.brokenKeys.add(entry.key);
         this.crackedKeys.delete(entry.key);
         this.world.removeOwner(entry.owner);
@@ -532,12 +541,22 @@ export class WindowPanes {
     }
     this.intactMesh.count = i0;
     this.intactMesh.visible = i0 > 0;
-    this.intactMesh.instanceMatrix.needsUpdate = true;
+    if (i0 > 0) {
+      this.intactMesh.instanceMatrix.clearUpdateRanges();
+      this.intactMesh.instanceMatrix.addUpdateRange(0, i0 * 16);
+      this.intactMesh.instanceMatrix.needsUpdate = true;
+    }
 
     this.crackedMesh.count = i1;
     this.crackedMesh.visible = i1 > 0;
-    this.crackedMesh.instanceMatrix.needsUpdate = true;
-    this.crackUvAttr.needsUpdate = true;
+    if (i1 > 0) {
+      this.crackedMesh.instanceMatrix.clearUpdateRanges();
+      this.crackedMesh.instanceMatrix.addUpdateRange(0, i1 * 16);
+      this.crackedMesh.instanceMatrix.needsUpdate = true;
+      this.crackUvAttr.clearUpdateRanges();
+      this.crackUvAttr.addUpdateRange(0, i1 * 4);
+      this.crackUvAttr.needsUpdate = true;
+    }
   }
 
   prewarm(): () => void {

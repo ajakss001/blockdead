@@ -116,16 +116,39 @@ export const LOD1_WORLD_MODELS: ReadonlySet<GlbModelId> = new Set<GlbModelId>([
   'quarantine_tent',
   'generator_light_tower',
   'fire_escape_smart_top',
+  // Catastrophe diorama & big-POI structural assets (all 20 have LOD1s in public/models/catastrophe/lod).
+  'crashed_boeing_fuselage',
+  'crashed_plane_wing',
+  'concrete_rubble_mound',
+  'building_breach_frame',
+  'giant_trash_mound',
+  'crash_skid_trench',
+  'charred_rubble_pile',
+  'collapsed_concrete_slab',
+  'plane_debris_cluster',
+  'emergency_gear_scatter',
+  'collapsed_crane_boom',
+  'tower_crane_cab',
+  'road_sinkhole_crater',
+  'fuel_barrel_cluster',
+  'military_barbed_barrier',
+  'military_watchtower',
+  'airfield_radar_tower',
+  'military_chainlink_fence',
+  'razor_wire_coil',
+  'sniper_nest_camp',
 ]);
 
 /** Distance (m) at which LOD0 switches to simplified LOD1 (and shadow casting stops at <= 50 m). */
 export function lodSwitchDistOf(id: GlbModelId): number {
-  if (id === 'fire_escape_smart_top') return 16;
+  if (id === 'fire_escape_smart_top') return 14;
+  if (id === 'razor_wire_coil') return 18;
+  if (id === 'military_chainlink_fence') return 24;
   const cat = GLB_WORLD_SPECS[id].category;
   if (cat === 'aviation') return 42;
   if (cat === 'vehicle') return 28;
   if (cat === 'nature') return id === 'Urban_Bush_2500' ? 18 : 26;
-  if (cat === 'structure') return 24;
+  if (cat === 'structure') return 22;
   if (cat === 'infra') return id === 'Soviet_Bus_Stop_Shelt' ? 32 : 24;
   return 22;
 }

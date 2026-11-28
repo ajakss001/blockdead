@@ -1,6 +1,6 @@
 import { getLang, registerDataLocalizer, tr } from '../core/i18n';
 import { WEAPONS } from '../weapons/config';
-import { AMMO, type AmmoId, EXT_CAPACITY, GUN_IDS, GUNS, type GunId, isMod, MAGS, type MagId, MOD_FITS, MOD_IDS, MODS, type ModId } from '../weapons/guns';
+import { AMMO, type AmmoId, EXT_CAPACITY, GUN_IDS, GUNS, type GunId, isFlashlightMod, isMod, MAGS, type MagId, MOD_FITS, MOD_IDS, MODS, type ModId } from '../weapons/guns';
 /**
  * Item catalog. Effects are fractions of the 0..1 survival scales (hunger −0.3 = a third of an
  * empty stomach). Weights in kg; the backpack holds BACKPACK_CAPACITY.
@@ -20,6 +20,7 @@ export type ItemId =
   | 'painkillers'
   | 'antibiotics'
   | 'batteries'
+  | 'flashlight'
   | 'knife'
   | 'bat'
   | 'hammer'
@@ -167,6 +168,10 @@ export function isMagItem(id: string | null | undefined): boolean {
   return !!id && MAG_ITEM_SET.has(id);
 }
 
+export function isFlashlightItem(id: string | null | undefined): boolean {
+  return id === 'flashlight' || isFlashlightMod(id);
+}
+
 export function magCapacityOf(id: ItemId): number {
   if (id in EXT_CAPACITY) return EXT_CAPACITY[id as ModId] ?? 0;
   if (id in MAGS) return GUNS[MAGS[id as MagId].gun].capacity;
@@ -275,6 +280,8 @@ export interface ItemDef {
   magItem?: boolean;
   /** True for replaceable ballistic armor plates. */
   armorPlate?: boolean;
+  /** True for handheld or rail-mounted flashlights carrying individual battery charge. */
+  flashlightItem?: boolean;
   /** One line for the item card. */
   note?: string;
   /** Drinking it leaves an empty bottle. */
@@ -291,7 +298,7 @@ const FIREARM_ITEMS = {
   ...Object.fromEntries(GUN_IDS.map((id) => [id, { name: GUNS[id].name, kind: 'weapon', weight: GUNS[id].weight, stack: 1, equip: true, durability: GUNS[id].durability, note: gunNote(id) }])),
   ...Object.fromEntries((Object.keys(AMMO) as AmmoId[]).map((id) => [id, { name: AMMO[id].name, kind: 'ammo', weight: AMMO[id].weight, stack: AMMO[id].stack }])),
   ...Object.fromEntries((Object.keys(MAGS) as MagId[]).map((id) => [id, { name: MAGS[id].name, kind: 'ammo', weight: MAGS[id].weight, stack: 1, magItem: true, note: 'Запасной: с ним перезарядка на бегу быстрее' }])),
-  ...Object.fromEntries(MOD_IDS.map((id) => [id, { name: MODS[id].name, kind: 'tool', weight: MODS[id].weight, stack: 1, ...(MODS[id].slot === 'mag' ? { magItem: true } : {}), note: MODS[id].note }])),
+  ...Object.fromEntries(MOD_IDS.map((id) => [id, { name: MODS[id].name, kind: 'tool', weight: MODS[id].weight, stack: 1, ...(MODS[id].slot === 'mag' ? { magItem: true } : {}), ...(isFlashlightMod(id) ? { flashlightItem: true } : {}), note: MODS[id].note }])),
 } as Record<GunId | AmmoId | MagId | ModId, ItemDef>;
 
 function gunNote(id: GunId): string {
@@ -320,6 +327,7 @@ export const ITEMS: Readonly<Record<ItemId, ItemDef>> = {
   painkillers: { name: 'Обезболивающее', kind: 'medical', weight: 0.05, stack: 10, pain: -0.5, health: 0.05 },
   antibiotics: { name: 'Антибиотики', kind: 'medical', weight: 0.05, stack: 5, health: 0.15, cures: true, note: 'Останавливают заражение, если принять рано.' },
   batteries: { name: 'Батарейки', kind: 'tool', weight: 0.1, stack: 8, battery: 1 },
+  flashlight: { name: 'Фонарик', kind: 'tool', weight: 0.25, stack: 1, flashlightItem: true, note: 'Ручной фонарь (F). Показывает заряд батареи; с помощью скотча крепится на оружие.' },
   knife: { name: WEAPONS.tacticalKnife.name, kind: 'weapon', weight: 0.3, stack: 1, equip: true, durability: WEAPONS.tacticalKnife.durability, note: 'Быстрый, тихий, недалеко бьёт' },
   bat: { name: 'Бейсбольная бита', kind: 'weapon', weight: 1.0, stack: 1, equip: true, note: 'Длинная, сбивает с ног' },
   hammer: { name: WEAPONS.hammer.name, kind: 'tool', weight: 0.8, stack: 1, equip: true, durability: WEAPONS.hammer.durability, note: 'Инструмент и оружие' },
@@ -486,6 +494,8 @@ export interface ItemStack {
   helmetHits?: number;
   /** Ballistic plate state embedded in a carried vest. */
   plate?: ArmorPlateState | null;
+  /** Flashlight / weapon light individual battery charge, 0..1. */
+  battery?: number;
   /** Optional player-chosen section inside inventory (rig / pockets / backpack). */
   bagZone?: BagSection;
 }
@@ -502,6 +512,8 @@ export function useVerb(def: ItemDef): string | null {
   if (def.dressesWound) return tr('Перевязать', 'Bandage');
   if (def.kind === 'medical') return tr('Принять', 'Take');
   if (def.battery) return tr('Вставить в фонарь', 'Load flashlight');
+  if (def === ITEMS.flashlight) return tr('Вкл/выкл фонарь', 'Toggle light');
+  if (def === ITEMS.mod_flashlight_diy) return tr('Разобрать', 'Disassemble');
   if (def === ITEMS.tripwire) return tr('Установить', 'Deploy');
   if (def.wear) return tr('Надеть', 'Wear');
   return null;
@@ -533,6 +545,13 @@ const ITEM_TEXT: Readonly<Record<Exclude<ItemId, GunId | AmmoId | MagId | ModId>
     note: ['Останавливают заражение, если принять рано.', 'Stops infection if taken early.'],
   },
   batteries: { name: ['Батарейки', 'Batteries'] },
+  flashlight: {
+    name: ['Фонарик', 'Flashlight'],
+    note: [
+      'Ручной фонарь (F). Показывает заряд батареи; с помощью скотча крепится на оружие.',
+      'Handheld flashlight (F). Shows battery charge; can be taped onto a firearm rail.',
+    ],
+  },
   knife: {
     name: ['Тактический нож', 'Tactical knife'],
     note: ['Быстрый, тихий, недалеко бьёт', 'Fast, quiet, short reach'],
@@ -921,9 +940,9 @@ registerDataLocalizer((lang) => {
   }
 });
 
-/** Kept one piece per stack with its own state (clothing: dirt; weapons: wear; mags & plates: fill/durability). */
+/** Kept one piece per stack with its own state (clothing: dirt; weapons: wear; mags, plates & flashlights: fill/durability/charge). */
 export function onePiece(def: ItemDef): boolean {
-  return !!def.wear || !!def.durability || !!def.magItem || !!def.armorPlate;
+  return !!def.wear || !!def.durability || !!def.magItem || !!def.armorPlate || !!def.flashlightItem;
 }
 
 /**

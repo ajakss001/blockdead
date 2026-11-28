@@ -192,6 +192,8 @@ export class GunFx {
   private readonly mags: Body[] = makePool(MAGS);
   private caseCursor = 0;
   private magCursor = 0;
+  private casesDirty = false;
+  private magsDirty = false;
   private readonly caseMesh: InstancedMesh;
   private readonly shellMesh: InstancedMesh;
   private readonly magMesh: InstancedMesh;
@@ -440,6 +442,7 @@ export class GunFx {
     b.rest = false;
     b.bounced = false;
     b.shell = shell;
+    this.casesDirty = true;
   }
 
   dropMag(at: Vector3, q: Quaternion, vel: Vector3): void {
@@ -454,6 +457,7 @@ export class GunFx {
     b.rest = false;
     b.bounced = false;
     b.shell = false;
+    this.magsDirty = true;
   }
 
   update(dt: number): void {
@@ -476,8 +480,8 @@ export class GunFx {
       }
     }
     if (dt <= 0) return;
-    this.step(this.cases, dt, 0.005, () => {});
-    this.step(this.mags, dt, 0.015, (b) => sfx.magDrop(b.pos));
+    if (this.step(this.cases, dt, 0.005, () => {})) this.casesDirty = true;
+    if (this.step(this.mags, dt, 0.015, (b) => sfx.magDrop(b.pos))) this.magsDirty = true;
     let tracerDirty = false;
     for (let i = 0; i < this.tracers.length; i++) {
       const t = this.tracers[i];
@@ -487,16 +491,24 @@ export class GunFx {
       }
     }
     if (!this.prewarming) {
-      this.writeCases();
-      this.writeMags();
+      if (this.casesDirty) {
+        this.writeCases();
+        this.casesDirty = false;
+      }
+      if (this.magsDirty) {
+        this.writeMags();
+        this.magsDirty = false;
+      }
       if (tracerDirty) this.writeTracers();
     }
   }
 
-  private step(list: Body[], dt: number, lift: number, land: (b: Body) => void): void {
+  private step(list: Body[], dt: number, lift: number, land: (b: Body) => void): boolean {
+    let moved = false;
     for (let i = 0; i < list.length; i++) {
       const b = list[i];
       if (!b.active || b.rest) continue;
+      moved = true;
       b.vel.y -= G * dt;
       b.pos.addScaledVector(b.vel, dt);
       _q.setFromAxisAngle(_v.copy(b.spin).normalize(), b.spin.length() * dt);
@@ -518,6 +530,7 @@ export class GunFx {
         }
       }
     }
+    return moved;
   }
 
   private writeCases(): void {

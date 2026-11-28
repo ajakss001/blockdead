@@ -6,8 +6,10 @@ import {
   Color,
   DataTexture,
   DirectionalLight,
+  DoubleSide,
   FloatType,
   Fog,
+  FrontSide,
   Group,
   HemisphereLight,
   InstancedBufferAttribute,
@@ -19,6 +21,7 @@ import {
   Mesh,
   MeshBasicMaterial,
   MeshLambertMaterial,
+  MeshStandardMaterial,
   NearestFilter,
   PerspectiveCamera,
   Quaternion,
@@ -51,7 +54,7 @@ import { MapPanel } from '../ui/MapPanel';
 import { WorldEditor } from '../editor/WorldEditor';
 import { gridSchedule, type GridSchedule, TAP_DRINK } from '../systems/Utilities';
 import { describeXp, emptyMeta, type MetaData, SKILLS, Skills, weaponSkill, XP } from '../systems/Skills';
-import { BACKPACK_CAPACITY, ITEMS } from '../data/items';
+import { BACKPACK_CAPACITY, isFlashlightItem, ITEMS } from '../data/items';
 import { type Appearance, DEFAULT_APPEARANCE, sanitizeAppearance } from '../player/appearance';
 import { type CharacterChoice, CharacterEditor, choiceTint, choiceWorn } from '../ui/CharacterEditor';
 import { Player } from '../player/Player';
@@ -60,7 +63,7 @@ import { applyZonalArmor } from '../systems/Armor';
 import { CharacterFigure } from '../player/CharacterFigure';
 import { BANDIT_BODY_ID, Bandits, type FactionId } from '../systems/Bandits';
 import { GunHud } from '../ui/GunHud';
-import { isGun } from '../weapons/guns';
+import { isFlashlightMod, isGun } from '../weapons/guns';
 import type { EchoPlace } from '../audio/Sound';
 import type { RightItem } from '../player/Viewmodel';
 import { setSubCellSplit } from '../render/batchMeshes';
@@ -232,7 +235,9 @@ const START_KIT: InventoryData & { battery: number } = {
   stacks: [
     ['water', 1],
     ['chocolate', 1],
+    ['flashlight', 1],
   ],
+  stackMeta: [null, null, { battery: 0.6 }],
   hand: 'knife',
   worn: { head: null, torso: 'hoodie', legs: 'jeans', feet: 'sneakers', back: 'backpackSchool' },
   battery: 0.6,
@@ -428,6 +433,8 @@ export class WorldScene implements IScene {
     // Standing surface: storeys, stairs and roofs inside high-rises; paving and terrain everywhere else.
     const ground = (x: number, z: number, y: number) => this.interiors.surfaceY(x, z, y) ?? layout.walkHeightAt(x, z);
     this.player = new Player(ctx, this.camera, this.scene, this.world, SPAWN, SPAWN_YAW, ground);
+    this.player.onDrainBattery = (d) => this.inventory.drainActiveLight(d);
+    this.player.getLightStatus = () => this.inventory.activeLightStatus();
     this.overlay = this.player.viewmodel;
 
     // Zombies (stage 4.1): ?zombies=N overrides the preset count, ?zombies=0 turns them off.
@@ -594,6 +601,7 @@ export class WorldScene implements IScene {
       this.life?.add(key, data.ambient);
       this.atmo?.add(key, data.ambient);
       this.glbPool?.addChunk(key, data.glbs);
+      this.player?.invalidateSurfaceCache();
     };
     this.chunks.onChunkUnloaded = (key) => {
       this.containers.removeChunk(key);
@@ -604,6 +612,7 @@ export class WorldScene implements IScene {
       this.life?.remove(key);
       this.atmo?.remove(key);
       this.glbPool?.removeChunk(key);
+      this.player?.invalidateSurfaceCache();
     };
     const syncBody = () => this.syncBody();
     this.panel = new InventoryPanel(
@@ -905,6 +914,7 @@ export class WorldScene implements IScene {
     this.interiors.onGlbs = (owner, glbs) => {
       if (glbs && glbs.length > 0) this.glbPool.addChunk(owner, glbs);
       else this.glbPool.removeChunk(owner);
+      this.player?.invalidateSurfaceCache();
     };
     this.interiors.onAmbient = (owner, spots) => {
       if (spots) {
@@ -967,6 +977,13 @@ export class WorldScene implements IScene {
     });
   }
 
+  private syncPlayerLight(): void {
+    const status = this.inventory.activeLightStatus();
+    this.player.viewmodel.setHasTorch(this.inventory.hasHandheldFlashlight());
+    this.player.battery = status.charge;
+    if (this.player.flashlightOn && !status.hasAny) this.player.flashlightOn = false;
+  }
+
   /** First-person body follows the inventory: weapon in the hand, sleeves, trousers, shoes. */
   private syncBody(): void {
     const hand = this.inventory.hand;
@@ -974,6 +991,7 @@ export class WorldScene implements IScene {
     this.player.setLook(this.look, this.inventory.worn.outfit);
     this.player.setGear(wornGear(this.inventory.worn), !hand);
     this.dirtShown = dirtSteps(this.inventory.wornDirt);
+    this.syncPlayerLight();
   }
 
   /** Restore the save (if any), then wait for the blocks around the player. */
@@ -1041,6 +1059,12 @@ export class WorldScene implements IScene {
       this.survival.restore(save.stats);
       // Saves from before clothing existed: keep the starting clothes on.
       this.inventory.restore({ ...save.inventory, worn: save.inventory.worn ?? START_KIT.worn });
+      const hasAnyLight =
+        this.inventory.stacks.some((s) => isFlashlightItem(s.id)) ||
+        Object.values(this.inventory.guns).some((g) => g?.mods?.some((m) => isFlashlightMod(m)));
+      if (!hasAnyLight) {
+        this.inventory.add('flashlight', 1, 0, undefined, undefined, { battery: save.player.battery ?? 0.6 });
+      }
       this.giveDebug();
       this.syncBody();
     }
@@ -1259,6 +1283,43 @@ export class WorldScene implements IScene {
       addWorld(lensMaterial(), false, vmGroup);
       vmGroup.position.set(0, 0, -0.5);
       this.player.viewmodel.scene.add(vmGroup);
+
+      // Instanced PBR GLB shader variants (GlbPropPool + Vehicles): eliminate first-sight runtime compile stalls.
+      const pbrDummyTex = new DataTexture(new Uint8Array([180, 180, 180, 255, 128, 128, 255, 255, 180, 180, 180, 255, 128, 128, 255, 255]), 2, 2, RGBAFormat);
+      pbrDummyTex.needsUpdate = true;
+      this.pinnedTextures.push(pbrDummyTex);
+      for (const side of [FrontSide, DoubleSide] as const) {
+        for (const castShadow of [true, false]) {
+          const pbrMat = pin(
+            new MeshStandardMaterial({
+              map: pbrDummyTex,
+              normalMap: pbrDummyTex,
+              roughnessMap: pbrDummyTex,
+              metalnessMap: pbrDummyTex,
+              side,
+            }),
+          );
+          const im = new InstancedMesh(tinyBox, pbrMat, 1);
+          im.setMatrixAt(0, tiny);
+          im.count = 1;
+          im.castShadow = castShadow;
+          im.receiveShadow = true;
+          im.frustumCulled = false;
+          group.add(im);
+        }
+      }
+      addWorld(
+        new MeshStandardMaterial({
+          map: pbrDummyTex,
+          normalMap: pbrDummyTex,
+          roughnessMap: pbrDummyTex,
+          metalnessMap: pbrDummyTex,
+          side: DoubleSide,
+        }),
+        true,
+        group,
+        tinyBox,
+      );
     }
 
     this.camera.getWorldDirection(this.lookDir);
@@ -1586,6 +1647,7 @@ export class WorldScene implements IScene {
     // Clothes get dirty: faster running, crawling, rummaging through containers.
     soilClothes(this.inventory, dt, { moving: c.speed > 0.2, sprinting: c.sprinting, crouching: c.crouched && c.speed > 0.2, searching: this.player.busy, weather: 1 });
     if (this.moodleT <= dt && dirtSteps(this.inventory.wornDirt) !== this.dirtShown) this.syncBody();
+    this.syncPlayerLight();
     // Dark = night without a light of your own (rooms by day get light through the windows).
     const dark = !this.player.lightOn && this.clock.isNight && !this.base.fireNear(c.position.x, c.position.y, c.position.z, BASE.lightReach);
     const threat = this.zombies.threat(c.position);

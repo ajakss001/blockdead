@@ -148,4 +148,5 @@ export const MOD_HINTS: Readonly<Record<string, { length: number }>> = {
   mod_ext_mag_ak: { length: 0.29 },
   mod_ext_mag_g17: { length: 0.16 },
   mod_flashlight: { length: 0.11 },
+  mod_flashlight_diy: { length: 0.145 },
 };

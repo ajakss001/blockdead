@@ -1,5 +1,5 @@
 import { registerDataLocalizer, tr } from '../core/i18n';
-import { type ItemId, ITEMS } from '../data/items';
+import { ensureStackUid, type ItemId, ITEMS } from '../data/items';
 import type { Inventory } from './Inventory';
 import type { PlacedKind } from './Base';
 
@@ -52,6 +52,21 @@ export const RECIPES: readonly Recipe[] = [
     gives: ['tripwire', 1],
     xp: 18,
   },
+  {
+    id: 'diy_flashlight',
+    name: 'Самодельный подствольный фонарь',
+    about: 'Фонарик + скотч → подствольный фонарь на планку (сохраняет заряд)',
+    needs: [['flashlight', 1], ['tape', 1]],
+    gives: ['mod_flashlight_diy', 1],
+    xp: 6,
+  },
+  {
+    id: 'unmake_diy_flashlight',
+    name: 'Разобрать самодельный фонарь',
+    about: 'Снять скотч и вернуть фонарик с его зарядом (скотч теряется)',
+    needs: [['mod_flashlight_diy', 1]],
+    gives: ['flashlight', 1],
+  },
 ];
 
 /** What the scene tells the recipe list. */
@@ -84,7 +99,9 @@ export function blocker(r: Recipe, w: CraftWorld): string | null {
   if (r.fire && !w.nearFire()) return tr('нужен горящий костёр рядом', 'need a burning campfire nearby');
   if (r.repair && (!inv.hand || !ITEMS[inv.hand].durability)) return tr('возьмите оружие в руку', 'equip a weapon in hand');
   if (r.repair && inv.handWear <= 0.01) return tr('оружие и так целое', 'weapon is already intact');
-  if (r.gives && inv.room(r.gives[0]) < 1) return tr('рюкзак переполнен', 'backpack is full');
+  if (r.gives && r.id !== 'diy_flashlight' && r.id !== 'unmake_diy_flashlight' && inv.room(r.gives[0]) < 1) {
+    return tr('рюкзак переполнен', 'backpack is full');
+  }
   return null;
 }
 
@@ -96,6 +113,24 @@ export function craft(r: Recipe, w: CraftWorld): { ok: boolean; text: string } {
   if (r.place) {
     const err = w.place(r.place);
     if (err) return { ok: false, text: err };
+  }
+  if (r.id === 'diy_flashlight') {
+    const src = inv.activeFlashlightStack() ?? inv.stacks.find((s) => s.id === 'flashlight');
+    if (!src) return { ok: false, text: tr('Нет фонарика', 'No flashlight') };
+    const bat = Math.max(0, Math.min(1, src.battery ?? 1));
+    const bagZone = src.bagZone;
+    inv.removeByUid(ensureStackUid(src), 1);
+    inv.remove('tape', 1);
+    inv.add('mod_flashlight_diy', 1, 0, undefined, undefined, { battery: bat, bagZone });
+    if (r.xp) w.onXp(r.xp);
+    return { ok: true, text: `${ITEMS.mod_flashlight_diy.name} (${Math.round(bat * 100)}%)` };
+  }
+  if (r.id === 'unmake_diy_flashlight') {
+    const src = inv.stacks.find((s) => s.id === 'mod_flashlight_diy');
+    if (!src) return { ok: false, text: tr('Нет самодельного фонаря', 'No DIY flashlight') };
+    const res = inv.disassembleDiyLight(ensureStackUid(src));
+    if (!res.ok) return { ok: false, text: tr('Рюкзак переполнен', 'Backpack is full') };
+    return { ok: true, text: tr('Фонарик снят (скотч потерян)', 'Flashlight recovered (tape lost)') };
   }
   for (const [need, n] of r.needs) inv.remove(have(inv, need, n)!, n);
   if (r.kindle && inv.count('lighter') === 0) inv.remove('matches', 1);
@@ -170,6 +205,20 @@ const RECIPE_TEXT: Readonly<Record<string, { name: [string, string]; about: [str
     about: [
       'Хлам + верёвка + скотч + 3 патрона → боевая мина-растяжка в проход (до 3.5 м)',
       'Scrap + rope + tape + 3 rounds → tactical frag tripwire for doorways/corridors (up to 3.5 m)',
+    ],
+  },
+  diy_flashlight: {
+    name: ['Самодельный подствольный фонарь', 'DIY Underbarrel Flashlight'],
+    about: [
+      'Фонарик + скотч → подствольный фонарь на планку (сохраняет заряд)',
+      'Flashlight + duct tape → rail weapon light (preserves battery charge)',
+    ],
+  },
+  unmake_diy_flashlight: {
+    name: ['Разобрать самодельный фонарь', 'Disassemble DIY light'],
+    about: [
+      'Снять скотч и вернуть фонарик с его зарядом (скотч теряется)',
+      'Remove duct tape and recover flashlight with its charge (tape lost)',
     ],
   },
 };

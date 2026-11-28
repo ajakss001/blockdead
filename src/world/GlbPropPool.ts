@@ -91,11 +91,28 @@ const _hitPoint = new Vector3();
 const _rayProbe = new Vector3();
 const _rayHits: Intersection[] = [];
 
-const nextCap = (need: number) => {
-  let c = 16;
+const nextCap = (need: number, minCap = 16) => {
+  let c = minCap;
   while (c < need) c *= 2;
   return c;
 };
+const MAX_CONCURRENT_LOADS = 2;
+const HIGH_FREQ_MODELS = new Set<GlbModelId>([
+  'fire_escape_smart_top',
+  'military_chainlink_fence',
+  'razor_wire_coil',
+  'street_lamp_2000',
+  'Urban_Bush_2500',
+]);
+
+interface GlbLoadTask {
+  url: string;
+  id: GlbModelId;
+  spec: (typeof GLB_WORLD_SPECS)[GlbModelId];
+  isLod: boolean;
+  onOk: (parts: ExtractedPart[]) => void;
+  onErr: (err: unknown) => void;
+}
 
 /**
  * Streams and renders all 40 compressed world GLBs via shared-geometry 2-tier (LOD0/LOD1)
@@ -115,6 +132,12 @@ export class GlbPropPool {
   private readonly barrelLights: PointLight[] = [];
   private readonly towerLights: PointLight[] = [];
 
+  private readonly loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
+  private readonly loadQueue: GlbLoadTask[] = [];
+  private inFlightLoads = 0;
+  private readonly grouped0 = new Map<GlbModelId, GlbPlacement[]>();
+  private readonly grouped1 = new Map<GlbModelId, GlbPlacement[]>();
+
   private dirty = false;
   private indexesDirty = false;
   private lastRebuildX = 1e9;
@@ -122,6 +145,7 @@ export class GlbPropPool {
   private readonly lastRebuildDir = new Vector3(0, 0, -1);
   private lastRebuildFog = -1;
   private lastAllowShadows = true;
+  private rebuildCooldown = 0;
   private time = 0;
   private fxTimer = 0;
   private disposed = false;
@@ -290,6 +314,7 @@ export class GlbPropPool {
   update(dt: number, camPos: Vector3, paused: boolean, camera?: Camera, fogFar = 250, allowShadows = true): void {
     if (this.disposed) return;
     if (this.indexesDirty) this.rebuildSpatialLists();
+    this.rebuildCooldown = Math.max(0, this.rebuildCooldown - dt);
 
     let hasFrustum = false;
     let turned = false;
@@ -299,16 +324,17 @@ export class GlbPropPool {
       _frustum.setFromProjectionMatrix(_projScreen);
       hasFrustum = true;
       camera.getWorldDirection(_camForward);
-      if (_camForward.dot(this.lastRebuildDir) < 0.95) {
+      if (_camForward.dot(this.lastRebuildDir) < 0.86) {
         turned = true;
       }
     }
 
     const moved = Math.hypot(camPos.x - this.lastRebuildX, camPos.z - this.lastRebuildZ);
-    const envChanged = Math.abs(fogFar - this.lastRebuildFog) > 8 || allowShadows !== this.lastAllowShadows;
-    if (this.dirty || moved > 4.5 || turned || envChanged) {
+    const envChanged = Math.abs(fogFar - this.lastRebuildFog) > 14 || allowShadows !== this.lastAllowShadows;
+    if (this.dirty || ((moved > 6.0 || turned || envChanged) && this.rebuildCooldown <= 0)) {
       if (camera) this.lastRebuildDir.copy(_camForward);
-      this.rebuildInstances(camPos.x, camPos.z, hasFrustum, fogFar, allowShadows);
+      this.rebuildInstances(camPos.x, camPos.y, camPos.z, hasFrustum, fogFar, allowShadows);
+      this.rebuildCooldown = 0.12;
     }
 
     if (!paused) {
@@ -316,6 +342,25 @@ export class GlbPropPool {
       this.fxTimer += dt;
     }
     this.updateEffects(camPos, paused);
+  }
+
+  private pumpLoadQueue(): void {
+    while (!this.disposed && this.inFlightLoads < MAX_CONCURRENT_LOADS && this.loadQueue.length > 0) {
+      const task = this.loadQueue.shift()!;
+      this.inFlightLoads++;
+      this.loadGltfParts(this.loader, task.url, task.id, task.spec, task.isLod)
+        .then(task.onOk, task.onErr)
+        .finally(() => {
+          this.inFlightLoads--;
+          this.pumpLoadQueue();
+        });
+    }
+  }
+
+  private enqueueLoad(task: GlbLoadTask): void {
+    if (!task.isLod) this.loadQueue.unshift(task);
+    else this.loadQueue.push(task);
+    this.pumpLoadQueue();
   }
 
   private ensureModel(id: GlbModelId): void {
@@ -337,37 +382,46 @@ export class GlbPropPool {
     this.assets.set(id, entry);
 
     const baseUrl = typeof import.meta !== 'undefined' && import.meta.env?.BASE_URL ? import.meta.env.BASE_URL : '/';
-    const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
     const subDir = 'dir' in spec && spec.dir ? spec.dir : 'world';
     const isOptional = 'optional' in spec && spec.optional === true;
 
-    void this.loadGltfParts(loader, `${baseUrl}models/${subDir}/${spec.file}`, id, spec, false)
-      .then((parts) => {
+    this.enqueueLoad({
+      url: `${baseUrl}models/${subDir}/${spec.file}`,
+      id,
+      spec,
+      isLod: false,
+      onOk: (parts) => {
         if (this.disposed) return;
         entry.parts = parts;
         entry.meshes = new Array(parts.length).fill(null);
         entry.capacities = new Array(parts.length).fill(0);
         entry.status = 'ready';
         this.dirty = true;
-      })
-      .catch((err) => {
+      },
+      onErr: (err) => {
         entry.status = 'error';
         if (!isOptional) console.warn(`[GlbPropPool] failed to load ${spec.file}:`, err);
-      });
+      },
+    });
 
     if (LOD1_WORLD_MODELS.has(id)) {
-      void this.loadGltfParts(loader, `${baseUrl}models/world/lod/${spec.file}`, id, spec, true)
-        .then((parts) => {
+      this.enqueueLoad({
+        url: `${baseUrl}models/${subDir}/lod/${spec.file}`,
+        id,
+        spec,
+        isLod: true,
+        onOk: (parts) => {
           if (this.disposed) return;
           entry.lodParts = parts;
           entry.lodMeshes = new Array(parts.length).fill(null);
           entry.lodCapacities = new Array(parts.length).fill(0);
           entry.lodReady = true;
           this.dirty = true;
-        })
-        .catch(() => {
+        },
+        onErr: () => {
           // Optional LOD1 failure falls back cleanly to LOD0.
-        });
+        },
+      });
     }
   }
 
@@ -547,15 +601,15 @@ export class GlbPropPool {
     }
   }
 
-  private rebuildInstances(cx: number, cz: number, hasFrustum: boolean, fogFar: number, allowShadows: boolean): void {
+  private rebuildInstances(cx: number, cy: number, cz: number, hasFrustum: boolean, fogFar: number, allowShadows: boolean): void {
     this.dirty = false;
     this.lastRebuildX = cx;
     this.lastRebuildZ = cz;
     this.lastRebuildFog = fogFar;
     this.lastAllowShadows = allowShadows;
 
-    const grouped0 = new Map<GlbModelId, GlbPlacement[]>();
-    const grouped1 = new Map<GlbModelId, GlbPlacement[]>();
+    for (const bucket of this.grouped0.values()) bucket.length = 0;
+    for (const bucket of this.grouped1.values()) bucket.length = 0;
 
     for (const list of this.chunks.values()) {
       for (let i = 0; i < list.length; i++) {
@@ -569,8 +623,8 @@ export class GlbPropPool {
         if (d2 > maxD * maxD) continue;
 
         const s = p.scale ?? Math.max(p.sx ?? 1, p.sy ?? 1, p.sz ?? 1);
-        // Keep close shadow-casters within 22m even if off-screen, frustum-cull everything farther.
-        if (hasFrustum && d2 > 22 * 22) {
+        const cullLimit = allowShadows && spec.castShadow ? 22 : 8;
+        if (hasFrustum && d2 > cullLimit * cullLimit) {
           const rad = Math.max(spec.size[0], spec.size[1], spec.size[2]) * 0.75 * s + 7.0;
           _sphere.center.set(p.x, p.y + spec.size[1] * 0.5 * s, p.z);
           _sphere.radius = rad;
@@ -579,8 +633,10 @@ export class GlbPropPool {
 
         const entry = this.assets.get(p.id);
         const switchD = lodSwitchDistOf(p.id);
-        const useLod1 = !!entry?.lodReady && d2 > switchD * switchD;
-        const targetMap = useLod1 ? grouped1 : grouped0;
+        const dy = p.id === 'fire_escape_smart_top' ? p.y - cy : 0;
+        const d2Lod = d2 + dy * dy;
+        const useLod1 = !!entry?.lodReady && d2Lod > switchD * switchD;
+        const targetMap = useLod1 ? this.grouped1 : this.grouped0;
         let bucket = targetMap.get(p.id);
         if (!bucket) {
           bucket = [];
@@ -590,11 +646,13 @@ export class GlbPropPool {
       }
     }
 
+    const minCapDefault = 16;
     for (const [id, entry] of this.assets) {
       if (entry.status !== 'ready' || entry.parts.length === 0) continue;
-      this.writePartBatch(entry.parts, entry.meshes, entry.capacities, grouped0.get(id), false, allowShadows);
+      const minCap = HIGH_FREQ_MODELS.has(id) ? 32 : minCapDefault;
+      this.writePartBatch(entry.parts, entry.meshes, entry.capacities, this.grouped0.get(id), false, allowShadows, minCap);
       if (entry.lodReady && entry.lodParts.length > 0) {
-        this.writePartBatch(entry.lodParts, entry.lodMeshes, entry.lodCapacities, grouped1.get(id), true, allowShadows);
+        this.writePartBatch(entry.lodParts, entry.lodMeshes, entry.lodCapacities, this.grouped1.get(id), true, allowShadows, minCap);
       }
     }
   }
@@ -606,6 +664,7 @@ export class GlbPropPool {
     list: GlbPlacement[] | undefined,
     forceNoShadow: boolean,
     allowShadows: boolean,
+    minCap = 16,
   ): void {
     const count = list ? list.length : 0;
     for (let pi = 0; pi < parts.length; pi++) {
@@ -617,7 +676,7 @@ export class GlbPropPool {
         continue;
       }
       if (!im || count > capacities[pi]) {
-        const cap = nextCap(count);
+        const cap = nextCap(count, minCap);
         if (im) {
           this.scene.remove(im);
           im.dispose();
@@ -645,6 +704,8 @@ export class GlbPropPool {
         im.setMatrixAt(k, _partMat);
       }
       im.count = count;
+      im.instanceMatrix.clearUpdateRanges();
+      im.instanceMatrix.addUpdateRange(0, count * 16);
       im.instanceMatrix.needsUpdate = true;
     }
   }
@@ -703,6 +764,7 @@ export class GlbPropPool {
 
   dispose(): void {
     this.disposed = true;
+    this.loadQueue.length = 0;
     for (const l of this.barrelLights) l.removeFromParent();
     for (const l of this.towerLights) l.removeFromParent();
     for (const entry of this.assets.values()) {

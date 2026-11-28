@@ -22,7 +22,7 @@ import {
   Vector3,
 } from 'three';
 import { sfx, type EchoPlace, type GunSound } from '../audio/Sound';
-import { type BodyId, bodyAsset, bodyNow, type ClipId, loadBody } from '../characters/assets';
+import { type BodyId, bodyAsset, bodyNow, type ClipId, hasBody, loadBody } from '../characters/assets';
 import { coverBody, gearGeometry, gearKind, gearTexture, hideBits, loadGear, wornGear } from '../characters/gear';
 import { handFrame } from '../characters/hands';
 import { slerpBoneWorld, solveTwoBoneIK } from '../characters/ik';
@@ -2704,11 +2704,22 @@ export class Bandits {
     const body = bodyNow(wantBody);
     if (body !== wantBody) {
       void loadBody(wantBody).then(() => {
-        if (!this.disposed && b.state !== 'dead' && !b.visual && this.list.includes(b)) {
+        if (!this.disposed && b.state !== 'dead' && hasBody(wantBody) && b.visual?.body !== wantBody && this.list.includes(b)) {
+          if (b.visual) {
+            if (b.visual.heldObj) b.visual.heldObj.removeFromParent();
+            this.w.scene.remove(b.visual.rig.root);
+            for (const m of b.visual.gear.values()) {
+              m.removeFromParent();
+              (m.material as { dispose(): void }).dispose();
+            }
+            b.visual.gear.clear();
+            for (const g of b.visual.geos) g.dispose();
+            b.visual.rig.dispose();
+            b.visual = null;
+          }
           this.buildVisual(b);
         }
       });
-      return;
     }
 
     coverBody(body);

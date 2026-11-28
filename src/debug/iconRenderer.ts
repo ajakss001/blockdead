@@ -413,6 +413,24 @@ async function renderAll(): Promise<RenderedIcon[]> {
     g.add(mesh);
     pushResult('mod_flashlight', [2, 1], studio.render(g, { camDir: [1, 0, 0], grid: [2, 1] }));
   }
+  {
+    const { mesh } = flashlightMesh();
+    const g = new Group();
+    g.add(mesh);
+    pushResult('flashlight', [1, 1], studio.render(g, { camDir: [0.82, 0.35, 0.45], rot: [0.22, -0.35, 0.48], grid: [1, 1] }));
+  }
+  {
+    const { mesh } = flashlightMesh();
+    const g = new Group();
+    g.add(mesh);
+    const tapeMat = new MeshStandardMaterial({ color: 0x8e959c, roughness: 0.78, metalness: 0.14 });
+    const strap1 = new Mesh(new CylinderGeometry(0.023, 0.023, 0.022, 12), tapeMat);
+    strap1.position.set(0, 0.06, 0);
+    const strap2 = new Mesh(new CylinderGeometry(0.024, 0.024, 0.024, 12), tapeMat);
+    strap2.position.set(0, 0.14, 0);
+    g.add(strap1, strap2);
+    pushResult('mod_flashlight_diy', [2, 1], studio.render(g, { camDir: [1, 0.14, 0.12], rot: [0.05, 0.12, 0.1], grid: [2, 1] }));
+  }
 
   void HINTS;
   void gunSockets;
