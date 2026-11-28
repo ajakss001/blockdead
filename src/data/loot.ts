@@ -2,7 +2,7 @@ import { registerDataLocalizer } from '../core/i18n';
 import { mulberry32 } from '../core/random';
 import type { Zone } from '../world/gen/layout';
 import { hash3 } from '../world/gen/noise';
-import { type ItemId, ITEMS, type ItemStack } from './items';
+import { isMagItem, isPlateItem, magCaliberOf, magCapacityOf, PLATE_SPECS, type ItemId, ITEMS, type ItemStack } from './items';
 
 export type ContainerType =
   | 'fridge'
@@ -67,7 +67,9 @@ export type ContainerType =
   // Survivors' camps: the better stash.
   | 'campStash'
   // The survivor's own chest (Base): never rolled, keeps what is put in.
-  | 'stash';
+  | 'stash'
+  // Loose ground drop container (e.g. dropped magazines during running reload).
+  | 'droppedItem';
 
 interface LootTable {
   name: string;
@@ -146,9 +148,9 @@ export const LOOT: Readonly<Record<ContainerType, LootTable>> = {
   gasShelf: { name: 'Стеллаж', empty: 0.3, rolls: [1, 3], items: [['chips', 4], ['chocolate', 3], ['crackers', 3], ['beans', 2], ['water', 3], ['soda', 3], ['map', 1], ['tape', 1], ['batteries', 1.5], ['lighter', 1.5], ['jerrycan', 2.2], ['carBattery', 1.2], ['engineParts', 1.5]] },
   gasCounter: { name: 'Касса', empty: 0.25, rolls: [1, 2], items: [['map', 3], ['lighter', 3], ['batteries', 2], ['chocolate', 2], ['painkillers', 1], ['junk', 2], ['carKey', 1.5]] },
   garage: { name: 'Верстак', empty: 0.25, rolls: [1, 3], items: [['toolboxMechanic', 0.5], ['hammer', 1.5], ['crowbar', 1], ['tape', 3], ['nails', 3], ['rope', 2], ['workGloves', 1], ['planks', 1.5], ['rag', 2], ['workJacket', 0.5], ['outfitMechanic', 0.6], ['wrench', 2.5], ['jerrycan', 2.2], ['carBattery', 1.8], ['engineParts', 2.5], ['carTire', 2.0], ['carKey', 1.2]] },
-  policeLocker: { name: 'Шкафчик', empty: 0.3, rolls: [1, 3], items: [['policeShirt', 2], ['policePants', 2], ['vestSwat', 0.4], ['batteries', 2], ['walkie', 1.5], ['tacticalGloves', 1], ['boots', 1], ['soap', 1], ['outfitPolice', 1.2], ['pistol_g17', 0.15], ['ammo_9mm', 0.6], ['ammo_12', 0.3], ['balaclava', 0.8], ['tripwire', 0.18]] },
+  policeLocker: { name: 'Шкафчик', empty: 0.3, rolls: [1, 3], items: [['policeShirt', 2], ['policePants', 2], ['vestSwat', 0.4], ['plateSteel', 0.35], ['batteries', 2], ['walkie', 1.5], ['tacticalGloves', 1], ['boots', 1], ['soap', 1], ['outfitPolice', 1.2], ['pistol_g17', 0.15], ['ammo_9mm', 0.6], ['ammo_12', 0.3], ['balaclava', 0.8], ['tripwire', 0.18]] },
   policeDesk: { name: 'Стол', empty: 0.3, rolls: [1, 2], items: [['batteries', 3], ['walkie', 1.5], ['painkillers', 1.5], ['junk', 3], ['tape', 1], ['chocolate', 1.5], ['map', 0.6]] },
-  armory: { name: 'Стойка оружейной', empty: 0.1, rolls: [2, 3], items: [['helmetSwat', 1.5], ['vestSwat', 1.5], ['swatShirt', 1], ['swatPants', 1], ['tacticalGloves', 1.5], ['vestMilitary', 1], ['bat', 1], ['crowbar', 0.8], ['batteries', 2], ['walkie', 1.5], ['outfitSwat', 1], ['pistol_g17', 1.2], ['shotgun_pump', 0.8], ['rifle_m4a1', 0.4], ['ammo_9mm', 1.5], ['ammo_12', 1.2], ['ammo_556', 0.6], ['mag_g17', 0.8], ['mag_m4', 0.4], ['mod_flashlight', 0.5], ['mod_ext_mag_g17', 0.3], ['balaclava', 1.2], ['gogglesTactical', 0.5], ['tripwire', 0.45], ['heliBattery', 0.08]] },
+  armory: { name: 'Стойка оружейной', empty: 0.1, rolls: [2, 3], items: [['helmetSwat', 1.5], ['vestSwat', 1.5], ['plateCeramic', 0.7], ['plateSteel', 0.6], ['swatShirt', 1], ['swatPants', 1], ['tacticalGloves', 1.5], ['vestMilitary', 1], ['bat', 1], ['crowbar', 0.8], ['batteries', 2], ['walkie', 1.5], ['outfitSwat', 1], ['pistol_g17', 1.2], ['shotgun_pump', 0.8], ['rifle_m4a1', 0.4], ['ammo_9mm', 1.5], ['ammo_12', 1.2], ['ammo_556', 0.6], ['mag_g17', 0.8], ['mag_m4', 0.4], ['mod_flashlight', 0.5], ['mod_ext_mag_g17', 0.3], ['balaclava', 1.2], ['gogglesTactical', 0.5], ['tripwire', 0.45], ['heliBattery', 0.08]] },
   superShelf: { name: 'Стеллаж', empty: 0.35, rolls: [1, 3], items: [['beans', 3], ['soup', 3], ['crackers', 3], ['chips', 3], ['chocolate', 2], ['water', 3], ['juice', 2], ['soda', 2], ['batteries', 1], ['tape', 1], ['soap', 1], ['rope', 0.6], ['lighter', 1]] },
   clothesRack: { name: 'Вешалка с одеждой', empty: 0.3, rolls: [1, 3], items: [['tshirt', 3], ['hoodie', 3], ['jeans', 3], ['cargoPants', 2], ['leatherJacket', 1], ['sneakers', 2], ['boots', 1], ['backpackSchool', 1.5], ['backpackHiking', 0.6]] },
   warehouse: { name: 'Паллета', empty: 0.25, rolls: [2, 4], items: [['beans', 3], ['soup', 3], ['water', 4], ['crackers', 2], ['juice', 2], ['tape', 1], ['rope', 1], ['planks', 1], ['batteries', 1]] },
@@ -163,21 +165,22 @@ export const LOOT: Readonly<Record<ContainerType, LootTable>> = {
   checkin: { name: 'Стойка регистрации', empty: 0.35, rolls: [1, 2], items: [['map', 1], ['batteries', 1.5], ['junk', 2], ['chocolate', 1], ['soda', 1], ['walkie', 0.5]] },
   planeCabin: { name: 'Салон самолёта', empty: 0.25, rolls: [1, 3], items: [['water', 2], ['juice', 2], ['crackers', 2], ['chocolate', 2], ['painkillers', 1], ['bandage', 1], ['backpackSchool', 0.6], ['hoodie', 1], ['jeans', 0.8]] },
   cargoHold: { name: 'Грузовой отсек', empty: 0.2, rolls: [2, 3], items: [['water', 3], ['beans', 2], ['soup', 2], ['rope', 1.5], ['tape', 1.5], ['batteries', 1.5], ['backpackHiking', 0.6], ['ration', 1], ['heliFuelPump', 0.16], ['heliAvionics', 0.12]] },
-  militaryLocker: { name: 'Армейский шкафчик', empty: 0.2, rolls: [1, 3], items: [['militaryJacket', 1.5], ['gorkaJacket', 1], ['gorkaPants', 1], ['combatBoots', 1.2], ['helmetMilitary', 1], ['vestMilitary', 1], ['backpackMilitary', 0.8], ['ration', 1.5], ['bandage', 1.5], ['outfitMilitary', 1.2], ['pistol_m1911', 0.25], ['ammo_45', 0.5], ['ammo_556', 0.5], ['ammo_762', 0.4], ['mag_m4', 0.3], ['shemagh', 1], ['tripwire', 0.3]] },
+  militaryLocker: { name: 'Армейский шкафчик', empty: 0.2, rolls: [1, 3], items: [['militaryJacket', 1.5], ['gorkaJacket', 1], ['gorkaPants', 1], ['combatBoots', 1.2], ['helmetMilitary', 1], ['vestMilitary', 1], ['plateSteel', 0.5], ['plateCeramic', 0.25], ['backpackMilitary', 0.8], ['ration', 1.5], ['bandage', 1.5], ['outfitMilitary', 1.2], ['pistol_m1911', 0.25], ['ammo_45', 0.5], ['ammo_556', 0.5], ['ammo_762', 0.4], ['mag_m4', 0.3], ['shemagh', 1], ['tripwire', 0.3]] },
   canteen: { name: 'Кухня столовой', empty: 0.25, rolls: [1, 3], items: [['ration', 3], ['beans', 2], ['soup', 2], ['crackers', 2], ['water', 2], ['knife', 0.5]] },
   vehicleCabin: { name: 'Кабина', empty: 0.3, rolls: [1, 2], items: [['ration', 2], ['water', 1.5], ['bandage', 1.5], ['map', 0.8], ['walkie', 0.8], ['batteries', 1], ['vestMilitary', 0.4], ['rope', 0.8]] },
-  campStash: { name: 'Запасы лагеря', empty: 0.05, rolls: [2, 4], items: [['water', 3], ['beans', 2], ['soup', 2], ['ration', 1.5], ['bandage', 2], ['antibiotics', 0.8], ['painkillers', 1.5], ['batteries', 2], ['lighter', 1], ['rope', 1], ['tape', 1], ['backpackHiking', 0.4], ['map', 0.8], ['tripwire', 0.35]] },
+  campStash: { name: 'Запасы лагеря', empty: 0.05, rolls: [2, 4], items: [['water', 3], ['beans', 2], ['soup', 2], ['ration', 1.5], ['bandage', 2], ['antibiotics', 0.8], ['painkillers', 1.5], ['batteries', 2], ['lighter', 1], ['rope', 1], ['tape', 1], ['backpackHiking', 0.4], ['plateSteel', 0.3], ['map', 0.8], ['tripwire', 0.35]] },
   // Never rolled: the generator is started, not searched.
   generator: { name: 'Генератор', empty: 1, rolls: [0, 0], items: [] },
-  militaryCrate: { name: 'Армейский ящик', empty: 0.3, rolls: [1, 3], items: [['crackers', 3], ['water', 3], ['bandage', 2], ['batteries', 2], ['helmetMilitary', 0.6], ['militaryJacket', 0.4], ['vestMilitary', 0.3], ['rope', 1], ['map', 1], ['outfitMilitary', 0.4], ['rifle_ak', 0.25], ['rifle_m4a1', 0.2], ['ammo_556', 0.8], ['ammo_762', 0.8], ['mag_ak', 0.4], ['mag_m4', 0.4], ['mod_suppressor', 0.15], ['mod_ext_mag_ak', 0.15], ['shemagh', 0.6], ['tripwire', 0.45], ['heliBattery', 0.14], ['heliFuelPump', 0.12]] },
+  militaryCrate: { name: 'Армейский ящик', empty: 0.3, rolls: [1, 3], items: [['crackers', 3], ['water', 3], ['bandage', 2], ['batteries', 2], ['helmetMilitary', 0.6], ['militaryJacket', 0.4], ['vestMilitary', 0.3], ['plateCeramic', 0.35], ['plateComposite', 0.15], ['rope', 1], ['map', 1], ['outfitMilitary', 0.4], ['rifle_ak', 0.25], ['rifle_m4a1', 0.2], ['ammo_556', 0.8], ['ammo_762', 0.8], ['mag_ak', 0.4], ['mag_m4', 0.4], ['mod_suppressor', 0.15], ['mod_ext_mag_ak', 0.15], ['shemagh', 0.6], ['tripwire', 0.45], ['heliBattery', 0.14], ['heliFuelPump', 0.12]] },
   baseArmory: {
     name: 'Оружейный ящик',
     empty: 0.35,
     rolls: [1, 2],
-    items: [['rifle_m4a1', 1], ['rifle_ak', 1], ['launcher_rpg', 0.35], ['rocket_rpg', 0.5], ['ammo_556', 2], ['ammo_762', 2], ['mag_m4', 1], ['mag_ak', 1], ['mod_suppressor', 0.5], ['mod_ext_mag_m4', 0.4], ['mod_ext_mag_ak', 0.4], ['mod_flashlight', 0.4], ['tripwire', 0.6], ['heliAvionics', 0.22], ['heliFuelPump', 0.22], ['heliBattery', 0.22]],
+    items: [['rifle_m4a1', 1], ['rifle_ak', 1], ['launcher_rpg', 0.35], ['rocket_rpg', 0.5], ['ammo_556', 2], ['ammo_762', 2], ['mag_m4', 1], ['mag_ak', 1], ['mod_suppressor', 0.5], ['mod_ext_mag_m4', 0.4], ['mod_ext_mag_ak', 0.4], ['mod_flashlight', 0.4], ['plateCeramic', 0.5], ['plateComposite', 0.35], ['tripwire', 0.6], ['heliAvionics', 0.22], ['heliFuelPump', 0.22], ['heliBattery', 0.22]],
   },
   bodyZombie: { name: 'Тело', empty: 0.5, rolls: [1, 2], items: [['junk', 4], ['batteries', 1.2], ['lighter', 1], ['chocolate', 1], ['bandage', 0.8], ['painkillers', 0.6], ['tshirt', 0.5], ['hoodie', 0.4], ['knife', 0.15], ['map', 0.3]] },
   reception: { name: 'Стойка охраны', empty: 0.2, rolls: [1, 3], items: [['batteries', 4], ['bat', 1], ['bandage', 2], ['painkillers', 2], ['soda', 2], ['crowbar', 0.6], ['axe', 0.5], ['helmetConstruction', 0.5], ['outfitBuilder', 0.15]] },
+  droppedItem: { name: 'На земле', empty: 1, rolls: [0, 0], items: [] },
 };
 
 /** Towns were looted less (people fled first) and have more to begin with. */
@@ -213,6 +216,17 @@ export function rollLoot(seed: number, containerId: number, type: ContainerType,
       const r = rand();
       const dirt = type === 'laundry' ? rand() * 0.03 : r < 0.55 ? rand() * 0.08 : r < 0.9 ? 0.08 + rand() * 0.27 : 0.5 + rand() * 0.35;
       out.push({ id, count: 1, dirt: Math.round(dirt * 100) / 100 });
+      continue;
+    }
+    if (isMagItem(id)) {
+      const cap = magCapacityOf(id);
+      const ammo = Math.max(1, Math.round(cap * (0.45 + 0.55 * rand())));
+      const cal = magCaliberOf(id);
+      out.push({ id, count: 1, magAmmo: ammo, ...(cal ? { magCaliber: cal } : {}) });
+      continue;
+    }
+    if (isPlateItem(id)) {
+      out.push({ id, count: 1, plateHp: PLATE_SPECS[id].maxHp });
       continue;
     }
     const existing = out.find((s) => s.id === id);
@@ -279,6 +293,7 @@ const LOOT_NAMES: Readonly<Record<ContainerType, [string, string]>> = {
   baseArmory: ['Оружейный ящик', 'Weapons crate'],
   bodyZombie: ['Тело', 'Corpse'],
   reception: ['Стойка охраны', 'Security desk'],
+  droppedItem: ['На земле', 'On ground'],
 };
 
 registerDataLocalizer((lang) => {

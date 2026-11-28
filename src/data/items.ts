@@ -1,6 +1,6 @@
 import { getLang, registerDataLocalizer, tr } from '../core/i18n';
 import { WEAPONS } from '../weapons/config';
-import { AMMO, type AmmoId, GUN_IDS, GUNS, type GunId, MAGS, type MagId, MOD_IDS, MODS, type ModId } from '../weapons/guns';
+import { AMMO, type AmmoId, EXT_CAPACITY, GUN_IDS, GUNS, type GunId, isMod, MAGS, type MagId, MOD_FITS, MOD_IDS, MODS, type ModId } from '../weapons/guns';
 /**
  * Item catalog. Effects are fractions of the 0..1 survival scales (hunger −0.3 = a third of an
  * empty stomach). Weights in kg; the backpack holds BACKPACK_CAPACITY.
@@ -129,11 +129,64 @@ export type ItemId =
   | 'heliAvionics'
   | 'heliFuelPump'
   | 'heliBattery'
+  // Ballistic armor plates (inserted into tactical vests / plate carriers).
+  | 'plateSteel'
+  | 'plateCeramic'
+  | 'plateComposite'
+  | 'plateBroken'
   // Firearms, their ammunition, spare magazines and modules (weapons/guns).
   | GunId
   | AmmoId
   | MagId
   | ModId;
+
+export type PlateId = 'plateSteel' | 'plateCeramic' | 'plateComposite' | 'plateBroken';
+export const PLATE_IDS: readonly PlateId[] = ['plateSteel', 'plateCeramic', 'plateComposite', 'plateBroken'];
+
+export interface ArmorPlateState {
+  id: PlateId;
+  hp: number;
+  maxHp: number;
+}
+
+export const PLATE_SPECS: Readonly<Record<PlateId, { maxHp: number; reduction: number; weight: number }>> = {
+  plateSteel: { maxHp: 60, reduction: 0.48, weight: 2.8 },
+  plateCeramic: { maxHp: 85, reduction: 0.62, weight: 2.2 },
+  plateComposite: { maxHp: 120, reduction: 0.74, weight: 1.9 },
+  plateBroken: { maxHp: 0, reduction: 0, weight: 1.8 },
+};
+
+export function isPlateItem(id: string | null | undefined): id is PlateId {
+  return id === 'plateSteel' || id === 'plateCeramic' || id === 'plateComposite' || id === 'plateBroken';
+}
+
+export const MAG_ITEM_IDS: readonly ItemId[] = ['mag_ak', 'mag_m4', 'mag_g17', 'mag_m1911', 'mod_ext_mag_ak', 'mod_ext_mag_m4', 'mod_ext_mag_g17'];
+const MAG_ITEM_SET = new Set<string>(MAG_ITEM_IDS);
+
+export function isMagItem(id: string | null | undefined): boolean {
+  return !!id && MAG_ITEM_SET.has(id);
+}
+
+export function magCapacityOf(id: ItemId): number {
+  if (id in EXT_CAPACITY) return EXT_CAPACITY[id as ModId] ?? 0;
+  if (id in MAGS) return GUNS[MAGS[id as MagId].gun].capacity;
+  return 0;
+}
+
+export function magCaliberOf(id: ItemId): AmmoId | null {
+  if (id in MAGS) return GUNS[MAGS[id as MagId].gun].caliber;
+  if (isMod(id) && MODS[id].slot === 'mag') {
+    const gun = MOD_FITS[id][0];
+    return gun ? GUNS[gun].caliber : null;
+  }
+  return null;
+}
+
+export function magFitsGun(magId: ItemId, gunId: GunId): boolean {
+  if (magId in MAGS) return MAGS[magId as MagId].gun === gunId;
+  if (isMod(magId) && MODS[magId].slot === 'mag') return MOD_FITS[magId].includes(gunId);
+  return false;
+}
 
 import type { CostumeId } from '../characters/assets';
 
@@ -218,6 +271,10 @@ export interface ItemDef {
   wear?: WearDef;
   /** Weapons: blows that land before it breaks (weapons/config); how worn it is rides in the stack's `dirt`. */
   durability?: number;
+  /** True for detachable/extended magazine items carried individually. */
+  magItem?: boolean;
+  /** True for replaceable ballistic armor plates. */
+  armorPlate?: boolean;
   /** One line for the item card. */
   note?: string;
   /** Drinking it leaves an empty bottle. */
@@ -233,8 +290,8 @@ export const BACKPACK_CAPACITY = 8;
 const FIREARM_ITEMS = {
   ...Object.fromEntries(GUN_IDS.map((id) => [id, { name: GUNS[id].name, kind: 'weapon', weight: GUNS[id].weight, stack: 1, equip: true, durability: GUNS[id].durability, note: gunNote(id) }])),
   ...Object.fromEntries((Object.keys(AMMO) as AmmoId[]).map((id) => [id, { name: AMMO[id].name, kind: 'ammo', weight: AMMO[id].weight, stack: AMMO[id].stack }])),
-  ...Object.fromEntries((Object.keys(MAGS) as MagId[]).map((id) => [id, { name: MAGS[id].name, kind: 'ammo', weight: MAGS[id].weight, stack: 6, note: 'Запасной: с ним перезарядка с пустым магазином быстрее' }])),
-  ...Object.fromEntries(MOD_IDS.map((id) => [id, { name: MODS[id].name, kind: 'tool', weight: MODS[id].weight, stack: 1, note: MODS[id].note }])),
+  ...Object.fromEntries((Object.keys(MAGS) as MagId[]).map((id) => [id, { name: MAGS[id].name, kind: 'ammo', weight: MAGS[id].weight, stack: 1, magItem: true, note: 'Запасной: с ним перезарядка на бегу быстрее' }])),
+  ...Object.fromEntries(MOD_IDS.map((id) => [id, { name: MODS[id].name, kind: 'tool', weight: MODS[id].weight, stack: 1, ...(MODS[id].slot === 'mag' ? { magItem: true } : {}), note: MODS[id].note }])),
 } as Record<GunId | AmmoId | MagId | ModId, ItemDef>;
 
 function gunNote(id: GunId): string {
@@ -357,6 +414,10 @@ export const ITEMS: Readonly<Record<ItemId, ItemDef>> = {
   heliAvionics: { name: 'Блок авионики Ми-8', kind: 'tool', weight: 3.2, stack: 1, note: 'Редкий навигационный модуль кабины пилота. Нужен для ремонта вертолёта Ми-8 на военной базе.' },
   heliFuelPump: { name: 'Топливный насос Ми-8', kind: 'tool', weight: 2.8, stack: 1, note: 'Военный авиационный насос высокого давления. Нужен для ремонта вертолёта Ми-8.' },
   heliBattery: { name: 'Бортовой АКБ Ми-8', kind: 'tool', weight: 5.0, stack: 1, note: 'Высоковольтная 28V стартерная батарея вертолёта. Нужна для запуска турбин Ми-8.' },
+  plateSteel: { name: 'Бронепластина кл. 3 (Сталь)', kind: 'tool', weight: 2.8, stack: 1, armorPlate: true, note: 'Стальная грудная плита для плитника. 60 прочности.' },
+  plateCeramic: { name: 'Бронепластина кл. 4 (Керамика)', kind: 'tool', weight: 2.2, stack: 1, armorPlate: true, note: 'Керамическая плита 4 класса защиты. 85 прочности.' },
+  plateComposite: { name: 'Бронепластина кл. 5 (Композит)', kind: 'tool', weight: 1.9, stack: 1, armorPlate: true, note: 'Композитная плита высшего класса. 120 прочности.' },
+  plateBroken: { name: 'Разрушенная пластина', kind: 'junk', weight: 1.8, stack: 1, armorPlate: true, note: 'Труха после попаданий. Защиты не даёт — замените пластину.' },
   scrubsTop: { name: 'Медицинская рубашка', kind: 'clothing', weight: 0.2, stack: 1, wear: { slot: 'torso', color: 0x5a8a86, stats: { bite: 0.02, warmth: 1 }, sleeves: false } },
   scrubsPants: { name: 'Медицинские брюки', kind: 'clothing', weight: 0.2, stack: 1, wear: { slot: 'legs', color: 0x5a8a86, stats: { bite: 0.02, warmth: 1 } } },
   officeShirt: { name: 'Офисная рубашка', kind: 'clothing', weight: 0.3, stack: 1, wear: { slot: 'torso', color: 0xb8bcc2, stats: { bite: 0.03, warmth: 3 } } },
@@ -416,6 +477,15 @@ export interface ItemStack {
   tint?: number;
   /** Firearms only: attached weapon mods carried on this gun item. */
   mods?: ModId[];
+  /** Magazines only: rounds currently loaded and their caliber. */
+  magAmmo?: number;
+  magCaliber?: AmmoId;
+  /** Ballistic plate current durability HP. */
+  plateHp?: number;
+  /** Helmet accumulated ballistic hits (breaks at 9). */
+  helmetHits?: number;
+  /** Ballistic plate state embedded in a carried vest. */
+  plate?: ArmorPlateState | null;
   /** Optional player-chosen section inside inventory (rig / pockets / backpack). */
   bagZone?: BagSection;
 }
@@ -800,6 +870,22 @@ const ITEM_TEXT: Readonly<Record<Exclude<ItemId, GunId | AmmoId | MagId | ModId>
       '28V heavy helicopter starter battery required to crank the Mi-8 turbines.',
     ],
   },
+  plateSteel: {
+    name: ['Бронепластина кл. 3 (Сталь)', 'Armor plate Cl.3 (Steel)'],
+    note: ['Стальная грудная плита для плитника. 60 прочности.', 'Class 3 steel ballistic plate for vests (60 durability).'],
+  },
+  plateCeramic: {
+    name: ['Бронепластина кл. 4 (Керамика)', 'Armor plate Cl.4 (Ceramic)'],
+    note: ['Керамическая плита 4 класса защиты. 85 прочности.', 'Class 4 ceramic ballistic plate for vests (85 durability).'],
+  },
+  plateComposite: {
+    name: ['Бронепластина кл. 5 (Композит)', 'Armor plate Cl.5 (Composite)'],
+    note: ['Композитная плита высшего класса. 120 прочности.', 'Class 5 composite ballistic plate (120 durability).'],
+  },
+  plateBroken: {
+    name: ['Разрушенная пластина', 'Shattered armor plate'],
+    note: ['Труха после попаданий. Защиты не даёт — замените пластину.', 'Shattered plate core. Zero protection — replace the plate.'],
+  },
   scrubsTop: { name: ['Медицинская рубашка', 'Scrub top'] },
   scrubsPants: { name: ['Медицинские брюки', 'Scrub pants'] },
   officeShirt: { name: ['Офисная рубашка', 'Office shirt'] },
@@ -835,9 +921,9 @@ registerDataLocalizer((lang) => {
   }
 });
 
-/** Kept one piece per stack with its own state (clothing: dirt; weapons: wear). */
+/** Kept one piece per stack with its own state (clothing: dirt; weapons: wear; mags & plates: fill/durability). */
 export function onePiece(def: ItemDef): boolean {
-  return !!def.wear || !!def.durability;
+  return !!def.wear || !!def.durability || !!def.magItem || !!def.armorPlate;
 }
 
 /**

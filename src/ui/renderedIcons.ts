@@ -11,13 +11,17 @@ export const RENDERED_ITEM_ICONS: readonly ItemId[] = [
   "pistol_m1911",
   "mag_ak",
   "mag_m4",
-  "mod_suppressor",
-  "mod_ext_mag_m4",
-  "mod_ext_mag_ak",
-  "rocket_rpg",
   "mag_g17",
   "mag_m1911",
+  "mod_ext_mag_ak",
+  "mod_ext_mag_m4",
   "mod_ext_mag_g17",
+  "mod_suppressor",
+  "rocket_rpg",
+  "plateSteel",
+  "plateCeramic",
+  "plateComposite",
+  "plateBroken",
   "mod_flashlight",
   "knife",
   "hammer",
@@ -91,22 +95,6 @@ export const ITEM_GRID_SPANS: Partial<Record<ItemId, readonly [number, number]>>
     1,
     2
   ],
-  "mod_suppressor": [
-    2,
-    1
-  ],
-  "mod_ext_mag_m4": [
-    1,
-    2
-  ],
-  "mod_ext_mag_ak": [
-    1,
-    2
-  ],
-  "rocket_rpg": [
-    2,
-    1
-  ],
   "mag_g17": [
     1,
     2
@@ -115,9 +103,41 @@ export const ITEM_GRID_SPANS: Partial<Record<ItemId, readonly [number, number]>>
     1,
     2
   ],
+  "mod_ext_mag_ak": [
+    1,
+    2
+  ],
+  "mod_ext_mag_m4": [
+    1,
+    2
+  ],
   "mod_ext_mag_g17": [
     1,
     2
+  ],
+  "mod_suppressor": [
+    2,
+    1
+  ],
+  "rocket_rpg": [
+    2,
+    1
+  ],
+  "plateSteel": [
+    1,
+    1
+  ],
+  "plateCeramic": [
+    1,
+    1
+  ],
+  "plateComposite": [
+    1,
+    1
+  ],
+  "plateBroken": [
+    1,
+    1
   ],
   "mod_flashlight": [
     2,

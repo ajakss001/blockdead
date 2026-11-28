@@ -30,6 +30,7 @@ import { weaponMesh } from '../weapons/buildWeapon';
 import { gunSockets } from '../weapons/gunFrame';
 import { HINTS } from '../weapons/gunHints';
 import type { AmmoId, GunId } from '../weapons/guns';
+import type { PlateId } from '../data/items';
 
 export type GridSpan = readonly [number, number];
 
@@ -332,50 +333,37 @@ async function renderAll(): Promise<RenderedIcon[]> {
     pushResult(id, grid, studio.render(grp, { camDir: [1, 0, 0], grid }));
   }
 
-  // 2. Clean rifle magazines, RPG rocket & weapon attachments
+  // 2. Real Meshy GLB magazines (with visible brass rounds), RPG rocket & weapon attachments
   status.textContent = 'Рендер магазинов и модулей…';
-  const [extAkGeo, extAkTex] = await Promise.all([
-    loadGlb('/models/weapons/mod_ext_mag_ak.glb'),
-    loadTex('/models/weapons/mod_ext_mag_ak_1024.webp', false),
-  ]);
-  const [extM4Geo, extM4Tex] = await Promise.all([
-    loadGlb('/models/weapons/mod_ext_mag_m4.glb'),
-    loadTex('/models/weapons/mod_ext_mag_m4_1024.webp', false),
-  ]);
-
-  // Standard 30-rd rifle magazines derived cleanly from closed magazine meshes (distinct scale & finish from 40-rd)
-  {
-    const g = new Group();
-    const mat = new MeshStandardMaterial({ map: extAkTex, color: 0xb67b56, roughness: 0.56, metalness: 0.25 });
-    for (const m of Object.values(extAkGeo)) {
-      const mesh = new Mesh(m, mat);
-      mesh.scale.set(1, 0.78, 1);
-      g.add(mesh);
-    }
-    pushResult('mag_ak', [1, 2], studio.render(g, { camDir: [1, 0, 0], grid: [1, 2] }));
-  }
-  {
-    const g = new Group();
-    const mat = new MeshStandardMaterial({ map: extM4Tex, color: 0xc2c8d2, roughness: 0.48, metalness: 0.45 });
-    for (const m of Object.values(extM4Geo)) {
-      const mesh = new Mesh(m, mat);
-      mesh.scale.set(1, 0.78, 1);
-      g.add(mesh);
-    }
-    pushResult('mag_m4', [1, 2], studio.render(g, { camDir: [1, 0, 0], grid: [1, 2] }));
-  }
-
-  // 40-rd extended magazines + suppressor
-  for (const modId of ['mod_suppressor', 'mod_ext_mag_m4', 'mod_ext_mag_ak'] as const) {
+  const glbMags: { item: ItemId; file: string; color?: number }[] = [
+    { item: 'mag_ak', file: 'mag_ak' },
+    { item: 'mag_m4', file: 'mag_m4' },
+    { item: 'mag_g17', file: 'mag_pistol_g17' },
+    { item: 'mag_m1911', file: 'mag_pistol_m1911' },
+    { item: 'mod_ext_mag_ak', file: 'mod_ext_mag_ak' },
+    { item: 'mod_ext_mag_m4', file: 'mod_ext_mag_m4' },
+    { item: 'mod_ext_mag_g17', file: 'mod_ext_mag_g17' },
+  ];
+  for (const { item, file, color } of glbMags) {
     const [geo, map] = await Promise.all([
-      loadGlb(`/models/weapons/${modId}.glb`),
-      loadTex(`/models/weapons/${modId}_1024.webp`, false),
+      loadGlb(`/models/weapons/${file}.glb`),
+      loadTex(`/models/weapons/${file}_1024.webp`, false),
+    ]);
+    const g = new Group();
+    const mat = new MeshStandardMaterial({ map, ...(color ? { color } : {}), roughness: 0.54, metalness: 0.25 });
+    for (const m of Object.values(geo)) g.add(new Mesh(m, mat));
+    pushResult(item, [1, 2], studio.render(g, { camDir: [1, 0, 0], grid: [1, 2] }));
+  }
+
+  {
+    const [geo, map] = await Promise.all([
+      loadGlb('/models/weapons/mod_suppressor.glb'),
+      loadTex('/models/weapons/mod_suppressor_1024.webp', false),
     ]);
     const g = new Group();
     const mat = new MeshStandardMaterial({ map, roughness: 0.56, metalness: 0.24 });
     for (const m of Object.values(geo)) g.add(new Mesh(m, mat));
-    const grid: GridSpan = modId === 'mod_suppressor' ? [2, 1] : [1, 2];
-    pushResult(modId, grid, studio.render(g, { camDir: [1, 0, 0], grid }));
+    pushResult('mod_suppressor', [2, 1], studio.render(g, { camDir: [1, 0, 0], grid: [2, 1] }));
   }
 
   const [rpgGeo, rpgTex] = await Promise.all([
@@ -388,9 +376,36 @@ async function renderAll(): Promise<RenderedIcon[]> {
     pushResult('rocket_rpg', [2, 1], studio.render(g, { camDir: [1, 0, 0], grid: [2, 1] }));
   }
 
-  pushResult('mag_g17', [1, 2], studio.render(buildMagGroup('g17'), { camDir: [1, 0, 0], grid: [1, 2] }));
-  pushResult('mag_m1911', [1, 2], studio.render(buildMagGroup('m1911'), { camDir: [1, 0, 0], grid: [1, 2] }));
-  pushResult('mod_ext_mag_g17', [1, 2], studio.render(buildMagGroup('ext_g17'), { camDir: [1, 0, 0], grid: [1, 2] }));
+  // Ballistic armor plates (steel, ceramic, composite, shattered)
+  const plateStyles: Record<PlateId, { body: number; trim: number; rough: number; metal: number; broken?: boolean }> = {
+    plateSteel: { body: 0x3b4046, trim: 0x222427, rough: 0.42, metal: 0.72 },
+    plateCeramic: { body: 0x43483f, trim: 0x1d1f1d, rough: 0.72, metal: 0.14 },
+    plateComposite: { body: 0x23262b, trim: 0x8b2824, rough: 0.62, metal: 0.24 },
+    plateBroken: { body: 0x2c2927, trim: 0x5c362e, rough: 0.92, metal: 0.1, broken: true },
+  };
+  for (const pid of Object.keys(plateStyles) as PlateId[]) {
+    const st = plateStyles[pid];
+    const g = new Group();
+    const mat = new MeshStandardMaterial({ color: st.body, roughness: st.rough, metalness: st.metal });
+    const trimMat = new MeshStandardMaterial({ color: st.trim, roughness: 0.78, metalness: 0.18 });
+    const main = new Mesh(new BoxGeometry(0.24, 0.30, 0.024), mat);
+    const upper = new Mesh(new BoxGeometry(0.16, 0.055, 0.025), mat);
+    upper.position.set(0, 0.155, 0);
+    const strap = new Mesh(new BoxGeometry(0.244, 0.024, 0.028), trimMat);
+    strap.position.set(0, -0.02, 0);
+    g.add(main, upper, strap);
+    if (st.broken) {
+      const crack = new Mesh(new BoxGeometry(0.018, 0.24, 0.03), new MeshStandardMaterial({ color: 0x141312, roughness: 0.95 }));
+      crack.rotation.z = 0.34;
+      const crack2 = new Mesh(new BoxGeometry(0.014, 0.16, 0.03), new MeshStandardMaterial({ color: 0x141312, roughness: 0.95 }));
+      crack2.rotation.z = -0.58;
+      crack2.position.set(0.02, 0.04, 0);
+      g.add(crack, crack2);
+    }
+    pushResult(pid, [1, 1], studio.render(g, { camDir: [0, 0, 1], rot: [0.18, 0.36, 0], grid: [1, 1] }));
+  }
+
+  void buildMagGroup;
 
   {
     const { mesh } = flashlightMesh();

@@ -1,12 +1,13 @@
 import { type Object3D, Quaternion, type Scene, Vector3 } from 'three';
 import { type BulletHit, type EchoPlace, type GunMech, type GunSound, sfx, type StepSurface } from '../audio/Sound';
 import { tr } from '../core/i18n';
+import { ensureStackUid, type ItemId, type ItemStack, magCaliberOf, magCapacityOf, magFitsGun, isMagItem } from '../data/items';
 import type { InputManager } from '../input/InputManager';
 import type { Player } from '../player/Player';
 import type { Particles } from '../render/Particles';
 import type { Surface } from '../render/look/surfaces';
 import { GunFx } from '../weapons/GunFx';
-import { capacityOf, damageOf, falloff, GUNS, type GunId, isGun, noiseOf } from '../weapons/guns';
+import { type AmmoId, capacityOf, damageOf, falloff, GUNS, type GunId, isGun, isMod, MODS, noiseOf } from '../weapons/guns';
 import { type AmmoSource, type GunEvent, type GunInput, GunState } from '../weapons/gunState';
 import type { Inventory } from './Inventory';
 import { applyZonalArmor, type HitZone } from './Armor';
@@ -79,10 +80,22 @@ export interface FirearmsWorld {
   onHit?(killed: boolean, head: boolean, target?: 'zombie' | 'bandit', faction?: FactionId): void;
   /** Fired as soon as the player begins a reload sequence so nearby bots can push. */
   onReloadStart?(): void;
+  /** Drops an item stack onto the ground (e.g. spent magazine during full-rig running reload). */
+  onDropWorldItem?(stack: ItemStack, pos: Vector3): void;
   /** Hostile survivor bots. */
   bandits?: {
     hitTest(o: Vector3, d: Vector3, max: number, slack?: number): BanditHit | null;
-    hit(bot: Bandit, dmg: number, fromX: number, fromZ: number, head: boolean, zone?: HitZone): boolean;
+    hit(
+      bot: Bandit,
+      dmg: number,
+      fromX: number,
+      fromZ: number,
+      head: boolean,
+      zone?: HitZone,
+      attackerKind?: 'player' | 'bot',
+      attackerId?: number | null,
+      ballistics?: { caliber?: AmmoId; angleDeg?: number },
+    ): boolean;
     blastDamage?(at: Vector3, radius: number, maxDmg: number): FactionId[] | void;
   };
 }
@@ -202,24 +215,76 @@ export class Firearms {
   private shotLastSurface: Surface | null = null;
   private shotHitMarked = false;
   private shotRicochets = 0;
+  private pendingMagSwap: {
+    gunId: GunId;
+    useUid: string;
+    useId: ItemId;
+    useAmmo: number;
+    oldMagId: ItemId;
+    oldAmmo: number;
+    running: boolean;
+    dropOldToGround: boolean;
+  } | null = null;
 
   constructor(private readonly w: FirearmsWorld) {
     this.fx = new GunFx(w.scene);
     this.fx.groundY = w.groundY;
   }
 
+  private finalizeMagSwap(id: GunId): number | null {
+    const sw = this.pendingMagSwap;
+    if (!sw || sw.gunId !== id) return null;
+    this.pendingMagSwap = null;
+    const inv = this.w.inventory;
+    if (inv.removeByUid(sw.useUid, 1) === 0) return 0;
+
+    const g = GUNS[id];
+    const extMod = isMod(sw.useId) && MODS[sw.useId].slot === 'mag' ? sw.useId : null;
+    const inst = inv.gun(id);
+    const prevExt = inst.mods.find((m) => MODS[m].slot === 'mag');
+    if (extMod && prevExt !== extMod) {
+      inst.mods = inst.mods.filter((m) => MODS[m].slot !== 'mag');
+      inst.mods.push(extMod);
+      inv.version++;
+    } else if (!extMod && prevExt) {
+      inst.mods = inst.mods.filter((m) => MODS[m].slot !== 'mag');
+      inv.version++;
+    }
+
+    const cal = magCaliberOf(sw.oldMagId) ?? g.caliber;
+    const oldStack: ItemStack = { id: sw.oldMagId, count: 1, dirt: 0, magAmmo: sw.oldAmmo, magCaliber: cal };
+    ensureStackUid(oldStack);
+    if (sw.dropOldToGround && this.w.onDropWorldItem) {
+      const pos = this.w.player.controller?.position ?? this.w.camera.getWorldPosition(_o);
+      this.w.onDropWorldItem(oldStack, pos);
+      if (sw.oldAmmo > 0) this.dropMag(id);
+    } else {
+      const part = inv.partitionCarried();
+      const targetZone = !sw.running && part.rigFree < 2 ? 'pack' : part.rigFree >= 2 ? 'rig' : 'pack';
+      const stored = inv.add(sw.oldMagId, 1, 0, undefined, undefined, { magAmmo: sw.oldAmmo, magCaliber: cal, bagZone: targetZone });
+      if (stored === 0 && this.w.onDropWorldItem) {
+        const pos = this.w.player.controller?.position ?? this.w.camera.getWorldPosition(_o);
+        this.w.onDropWorldItem(oldStack, pos);
+      }
+    }
+    return sw.useAmmo;
+  }
 
   private ammo(id: GunId): AmmoSource {
     const inv = this.w.inventory;
     const g = GUNS[id];
     return {
-      count: (a) => inv.count(a),
-      take: (a, n) => inv.remove(a, n),
+      count: (a) => (this.pendingMagSwap?.gunId === id ? Math.max(1, this.pendingMagSwap.useAmmo) : inv.count(a)),
+      take: (a, n) => {
+        const swapped = this.finalizeMagSwap(id);
+        return swapped !== null ? swapped : inv.remove(a, n);
+      },
       give: (a, n) => {
+        if (this.pendingMagSwap?.gunId === id) return;
         if (n > 0) inv.add(a, n);
       },
-      spareMags: () => (g.mag ? inv.count(g.mag) : 0),
-      takeMag: () => (g.mag ? inv.remove(g.mag, 1) > 0 : false),
+      spareMags: () => (this.pendingMagSwap?.gunId === id ? 1 : g.mag ? inv.count(g.mag) : 0),
+      takeMag: () => (this.pendingMagSwap?.gunId === id ? true : g.mag ? inv.remove(g.mag, 1) > 0 : false),
     };
   }
 
@@ -251,6 +316,7 @@ export class Firearms {
     // The gun in the hands is the one the viewmodel shows (after the switch).
     const id = isGun(hand) && vm.gun === hand ? hand : null;
     if (id !== this.current || (id && this.state && inv.gun(id) !== this.state.inst)) {
+      this.pendingMagSwap = null;
       this.current = id;
       this.climb = 0;
       if (id) {
@@ -321,6 +387,75 @@ export class Firearms {
         this.reloadHeld = -1;
       }
     }
+    if (gs.action === 'idle' && this.pendingMagSwap) {
+      gs.speed = 1 + (this.w.handling() - 1) * 0.4;
+      this.pendingMagSwap = null;
+    }
+
+    if (reload && !busy && gs.action === 'idle' && !gs.inst.jammed && g.feed === 'mag') {
+      const running = Boolean(c.sprinting || (typeof c.speed === 'number' && c.speed > 2.8));
+      const part = inv.partitionCarried();
+      const compatRig = part.rigStacks
+        .filter((s) => magFitsGun(s.id, id) && (s.magAmmo ?? 0) > 0)
+        .sort((a, b) => (b.magAmmo ?? 0) - (a.magAmmo ?? 0));
+      const compatPack = part.packStacks
+        .filter((s) => magFitsGun(s.id, id) && (s.magAmmo ?? 0) > 0)
+        .sort((a, b) => (b.magAmmo ?? 0) - (a.magAmmo ?? 0));
+      const allCompat = inv.stacks.filter((s) => magFitsGun(s.id, id) && (s.magAmmo ?? 0) > 0);
+      const rigMagCount = part.rigStacks.filter((s) => isMagItem(s.id)).length;
+      const baseSpeed = 1 + (this.w.handling() - 1) * 0.4;
+      const oldMagId: ItemId = (gs.inst.mods.find((m) => MODS[m].slot === 'mag') as ItemId | undefined) ?? g.mag!;
+
+      if (running) {
+        if (compatRig.length === 0) {
+          this.w.toast(tr('На бегу перезарядка только из разгрузки!', 'Running reload requires a mag in your tactical rig!'), 1300);
+          reload = false;
+        } else {
+          const best = compatRig[0];
+          this.pendingMagSwap = {
+            gunId: id,
+            useUid: best.uid!,
+            useId: best.id,
+            useAmmo: best.magAmmo ?? magCapacityOf(best.id),
+            oldMagId,
+            oldAmmo: gs.inst.mag,
+            running: true,
+            dropOldToGround: rigMagCount >= 4 || part.rigFree < 2,
+          };
+          gs.speed = baseSpeed;
+        }
+      } else if (compatRig.length > 0) {
+        const best = compatRig[0];
+        this.pendingMagSwap = {
+          gunId: id,
+          useUid: best.uid!,
+          useId: best.id,
+          useAmmo: best.magAmmo ?? magCapacityOf(best.id),
+          oldMagId,
+          oldAmmo: gs.inst.mag,
+          running: false,
+          dropOldToGround: false,
+        };
+        gs.speed = baseSpeed;
+      } else if (compatPack.length > 0 || allCompat.length > 0) {
+        const best = compatPack[0] ?? allCompat[0];
+        this.pendingMagSwap = {
+          gunId: id,
+          useUid: best.uid!,
+          useId: best.id,
+          useAmmo: best.magAmmo ?? magCapacityOf(best.id),
+          oldMagId,
+          oldAmmo: gs.inst.mag,
+          running: false,
+          dropOldToGround: false,
+        };
+        gs.speed = baseSpeed * 0.72;
+      } else {
+        this.pendingMagSwap = null;
+        gs.speed = baseSpeed;
+      }
+    }
+
     const pulled = input.consumePressed('attack');
     const trigger = input.isHeld('attack');
     const minWall = g.cls === 'pistol' ? 0.52 : 0.72;
@@ -729,23 +864,35 @@ export class Firearms {
     const [lo, hi] = damageOf(id, mods);
     const stealthCrit = res.bot.state === 'patrol' && res.bot.investigateT <= 0 ? 1.75 : 1;
     const dmg = (lo + Math.random() * (hi - lo)) * falloff(id, distOverride ?? res.dist) * (res.head ? 2 : 1) * dmgMul * stealthCrit;
-    const killed = this.w.bandits!.hit(res.bot, dmg, o.x, o.z, res.head, res.zone);
-    const armored = applyZonalArmor(1, res.zone, res.bot.worn, res.bot.wornDirt).armored;
+    const killed = this.w.bandits!.hit(res.bot, dmg, o.x, o.z, res.head, res.zone, 'player', null, {
+      caliber: GUNS[id].caliber,
+      angleDeg: res.angleDeg,
+    });
+    const armRes = res.bot.lastArmorHit;
+    const ricochet = Boolean(armRes?.ricochet);
+    const armored = Boolean(armRes?.armored) || applyZonalArmor(1, res.zone, res.bot.worn, res.bot.wornDirt).armored;
     const isMulti = this.shotTotalPellets > 1;
     if (!isMulti || this.shotHitSounds < 2) {
-      this.w.particles.burst(res.point, res.head ? 8 : 6, 0.7);
-      this.cloth(res.point);
-      sfx.bulletHit(armored ? 'metal' : 'flesh', res.point);
-      if (armored) sfx.armorHit();
+      if (ricochet) {
+        this.w.particles.sparks(res.point.x, res.point.y, res.point.z, 9);
+        sfx.bulletHit('metal', res.point);
+        sfx.ricochet(res.point);
+        sfx.armorHit();
+      } else {
+        this.w.particles.burst(res.point, res.head ? 8 : 6, 0.7);
+        this.cloth(res.point);
+        sfx.bulletHit(armored ? 'metal' : 'flesh', res.point);
+        if (armored) sfx.armorHit();
+      }
       this.shotHitSounds++;
     }
-    this.hitMark = res.head || stealthCrit > 1 ? 'head' : 'body';
+    this.hitMark = (res.head && !ricochet) || stealthCrit > 1 ? 'head' : 'body';
     this.hitMarkT = 0;
     if (!isMulti || !this.shotHitMarked) {
-      sfx.hitMarker(res.head || stealthCrit > 1);
+      sfx.hitMarker((res.head && !ricochet) || stealthCrit > 1);
       this.shotHitMarked = true;
     }
-    this.w.onHit?.(killed, res.head, 'bandit', res.bot.faction);
+    this.w.onHit?.(killed, res.head && !ricochet, 'bandit', res.bot.faction);
   }
 
   private hitZombie(id: GunId, mods: readonly never[], res: HitResult, o: Vector3, dmgMul = 1, distOverride?: number): void {

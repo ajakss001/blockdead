@@ -1,17 +1,68 @@
-import { BACKPACK_CAPACITY, type BagSection, ensureStackUid, type ItemId, ITEMS, type ItemStack, onePiece, WEAR_SLOTS, type WearSlot } from '../data/items';
-import { GUNS, type GunId, isGun, MOD_FITS, MOD_IDS, MODS, type ModId } from '../weapons/guns';
+import {
+  type ArmorPlateState,
+  BACKPACK_CAPACITY,
+  type BagSection,
+  ensureStackUid,
+  isMagItem,
+  isPlateItem,
+  type ItemId,
+  ITEMS,
+  type ItemStack,
+  magCaliberOf,
+  magCapacityOf,
+  onePiece,
+  PLATE_IDS,
+  PLATE_SPECS,
+  WEAR_SLOTS,
+  type WearSlot,
+} from '../data/items';
+import { type AmmoId, GUNS, type GunId, isGun, MOD_FITS, MOD_IDS, MODS, type ModId } from '../weapons/guns';
 import { type GunInst, newInst } from '../weapons/gunState';
+import { defaultPlateForVest } from './Armor';
 
 /** Quick slots 1–4. */
 export const QUICK_SLOTS = 4;
 
+/** Tactical rig grid capacity in 1×1 cell units (12 cells = 4 vertical 1×2 mag slots + 4 single pouches). */
+export const RIG_SLOTS = 12;
+export const POCKET_SLOTS = 4;
+
+export function itemGridSize(id: ItemId): [number, number] {
+  return isMagItem(id) ? [1, 2] : [1, 1];
+}
+
 export type Worn = Record<WearSlot, ItemId | null>;
+
+export interface StackMeta {
+  mods?: ModId[];
+  magAmmo?: number;
+  magCaliber?: AmmoId;
+  plateHp?: number;
+  helmetHits?: number;
+  plate?: ArmorPlateState | null;
+}
+
+export interface AddItemMeta extends StackMeta {
+  bagZone?: BagSection;
+}
+
+export interface PartitionedInventory {
+  rigStacks: ItemStack[];
+  pocketStacks: ItemStack[];
+  packStacks: ItemStack[];
+  rigUsed: number;
+  pocketUsed: number;
+  packUsed: number;
+  rigFree: number;
+}
 
 export interface InventoryData {
   /** [id, count, dirt?, tint?] — dirt and tint only on clothing. */
   stacks: [ItemId, number, number?, number?][];
   /** Optional per-stack manual section override ('rig' | 'pockets' | 'pack'). */
   stackZones?: (BagSection | null)[];
+  /** Optional per-stack state (gun mods, mag rounds, plate durability, helmet hits). */
+  stackMeta?: (StackMeta | null)[];
   hand: ItemId | null;
   /** Wear of the weapon in hand, 0..1. */
   handWear?: number;
@@ -20,6 +71,10 @@ export interface InventoryData {
   wornDirt?: Partial<Record<WearSlot, number>>;
   /** Colors of worn pieces that differ from the item default. */
   wornTint?: Partial<Record<WearSlot, number>>;
+  /** Ballistic hits accumulated on currently worn helmet (breaks at 9). */
+  wornHelmetHits?: number;
+  /** Ballistic armor plate currently installed inside worn vest. */
+  wornPlate?: ArmorPlateState | null;
   /** Each firearm's rounds, mods, fire mode (one per kind: the survivor carries one of each). */
   guns?: Partial<Record<GunId, GunInst>>;
   quick?: (ItemId | null)[];
@@ -37,6 +92,8 @@ export class Inventory {
   readonly worn: Worn = { outfit: null, head: null, face: null, mask: null, torso: null, vest: null, hands: null, legs: null, feet: null, back: null, bag: null };
   readonly wornDirt: Record<WearSlot, number> = { outfit: 0, head: 0, face: 0, mask: 0, torso: 0, vest: 0, hands: 0, legs: 0, feet: 0, back: 0, bag: 0 };
   readonly wornTint: Partial<Record<WearSlot, number>> = {};
+  wornHelmetHits = 0;
+  wornPlate: ArmorPlateState | null = null;
   /** Each firearm kind's state: rounds loaded, mods, mode, jam (its wear is the stack's / the hand's). */
   readonly guns: Partial<Record<GunId, GunInst>> = {};
   /** Quick slots 1–4: what the keys draw (filled as weapons are picked up). */
@@ -97,23 +154,89 @@ export class Inventory {
     return Math.max(0, Math.floor((this.limit - this.weight + 1e-6) / (ITEMS[id].weight * (1 - this.reduce))));
   }
 
-  /** Adds up to `count`; returns how many were actually added. Clothing keeps its `dirt` and guns keep `mods`. */
-  add(id: ItemId, count = 1, dirt = 0, tint?: number, mods?: ModId[]): number {
+  /** Partition carried items into tactical rig (12 cells), pockets (4 cells), and backpack. */
+  partitionCarried(): PartitionedInventory {
+    const rigStacks: ItemStack[] = [];
+    const pocketStacks: ItemStack[] = [];
+    const packStacks: ItemStack[] = [];
+    let rigUsed = 0;
+    let pocketUsed = 0;
+    let packUsed = 0;
+    const deferred: ItemStack[] = [];
+
+    for (const s of this.stacks) {
+      ensureStackUid(s);
+      const [, ch] = itemGridSize(s.id);
+      if (s.bagZone === 'rig' && this.worn.vest && rigUsed + ch <= RIG_SLOTS) {
+        rigStacks.push(s);
+        rigUsed += ch;
+      } else if (s.bagZone === 'pockets' && ch === 1 && pocketUsed + 1 <= POCKET_SLOTS) {
+        pocketStacks.push(s);
+        pocketUsed += 1;
+      } else if (s.bagZone === 'pack') {
+        packStacks.push(s);
+        packUsed += ch;
+      } else {
+        deferred.push(s);
+      }
+    }
+
+    for (const s of deferred) {
+      const def = ITEMS[s.id];
+      const [, ch] = itemGridSize(s.id);
+      if (this.worn.vest && (isMagItem(s.id) || def.kind === 'ammo' || isPlateItem(s.id)) && rigUsed + ch <= RIG_SLOTS) {
+        rigStacks.push(s);
+        rigUsed += ch;
+      } else if (ch === 1 && def.weight <= 0.6 && pocketUsed + 1 <= POCKET_SLOTS) {
+        pocketStacks.push(s);
+        pocketUsed += 1;
+      } else {
+        packStacks.push(s);
+        packUsed += ch;
+      }
+    }
+
+    const rigFree = this.worn.vest ? Math.max(0, RIG_SLOTS - rigUsed) : 0;
+    return { rigStacks, pocketStacks, packStacks, rigUsed, pocketUsed, packUsed, rigFree };
+  }
+
+  /** Adds up to `count`; returns how many were actually added. Non-stacking items split into individual instances. */
+  add(id: ItemId, count = 1, dirt = 0, tint?: number, mods?: ModId[], meta?: AddItemMeta): number {
     const def = ITEMS[id];
+    const single = onePiece(def);
     let left = Math.min(count, this.room(id));
     const added = left;
-    for (const s of this.stacks) {
-      if (left === 0) break;
-      if (s.id !== id || s.count >= def.stack) continue;
-      const put = Math.min(left, def.stack - s.count);
-      s.count += put;
-      left -= put;
+    if (!single) {
+      for (const s of this.stacks) {
+        if (left === 0) break;
+        if (s.id !== id || s.count >= def.stack) continue;
+        const put = Math.min(left, def.stack - s.count);
+        s.count += put;
+        left -= put;
+      }
     }
     while (left > 0) {
-      const put = Math.min(left, def.stack);
-      const s: ItemStack = onePiece(def)
-        ? { id, count: put, dirt, ...(tint !== undefined ? { tint } : {}), ...(mods?.length ? { mods: [...mods] } : {}) }
+      const put = single ? 1 : Math.min(left, def.stack);
+      const s: ItemStack = single
+        ? {
+            id,
+            count: 1,
+            dirt,
+            ...(tint !== undefined ? { tint } : {}),
+            ...(mods?.length ? { mods: [...mods] } : {}),
+          }
         : { id, count: put };
+      if (isMagItem(id)) {
+        const cap = magCapacityOf(id);
+        s.magAmmo = meta?.magAmmo !== undefined ? Math.max(0, Math.min(cap, meta.magAmmo)) : cap;
+        const cal = meta?.magCaliber ?? magCaliberOf(id);
+        if (cal) s.magCaliber = cal;
+      } else if (isPlateItem(id)) {
+        s.plateHp = meta?.plateHp !== undefined ? Math.max(0, meta.plateHp) : PLATE_SPECS[id].maxHp;
+      }
+      if (meta?.helmetHits !== undefined) s.helmetHits = meta.helmetHits;
+      if (meta?.plate !== undefined) s.plate = meta.plate ? { ...meta.plate } : null;
+      if (meta?.bagZone) s.bagZone = meta.bagZone;
       ensureStackUid(s);
       this.stacks.push(s);
       left -= put;
@@ -131,6 +254,56 @@ export class Inventory {
       if (ITEMS[id].equip) this.autoQuick(id);
     }
     return added;
+  }
+
+  /** Loads rounds from an ammo stack into an individual magazine item; returns rounds moved. */
+  loadAmmoIntoMag(ammoUid: string, magUid: string, count = 1): number {
+    const ammo = this.stackByUid(ammoUid);
+    const mag = this.stackByUid(magUid);
+    if (!ammo || !mag || !isMagItem(mag.id)) return 0;
+    const cal = magCaliberOf(mag.id);
+    if (!cal || ammo.id !== cal) return 0;
+    const cap = magCapacityOf(mag.id);
+    const cur = mag.magAmmo ?? 0;
+    const move = Math.min(Math.max(0, cap - cur), Math.max(0, count), ammo.count);
+    if (move <= 0) return 0;
+    ammo.count -= move;
+    if (ammo.count <= 0) {
+      const idx = this.stacks.indexOf(ammo);
+      if (idx >= 0) this.stacks.splice(idx, 1);
+    }
+    mag.magAmmo = cur + move;
+    mag.magCaliber = cal;
+    this.version++;
+    return move;
+  }
+
+  /** Inserts a ballistic plate stack into the currently worn vest (old/broken plate returns to bag if possible). */
+  installPlate(uid: string): boolean {
+    if (!this.worn.vest) return false;
+    const s = this.stackByUid(uid);
+    if (!s || !isPlateItem(s.id) || s.id === 'plateBroken') return false;
+    const hp = s.plateHp ?? PLATE_SPECS[s.id].maxHp;
+    if (hp <= 0) return false;
+    const prev = this.wornPlate;
+    this.removeByUid(uid, 1);
+    if (prev && this.add(prev.id, 1, 0, undefined, undefined, { plateHp: prev.hp }) === 0) {
+      this.add(s.id, 1, 0, undefined, undefined, { plateHp: hp });
+      return false;
+    }
+    this.wornPlate = { id: s.id, hp, maxHp: PLATE_SPECS[s.id].maxHp };
+    this.version++;
+    return true;
+  }
+
+  /** Removes the installed ballistic plate from the worn vest into inventory. */
+  removePlate(): boolean {
+    if (!this.worn.vest || !this.wornPlate) return false;
+    const prev = this.wornPlate;
+    if (this.add(prev.id, 1, 0, undefined, undefined, { plateHp: prev.hp }) === 0) return false;
+    this.wornPlate = null;
+    this.version++;
+    return true;
   }
 
   /** True if the player holds or carries any firearm. */
@@ -171,6 +344,11 @@ export class Inventory {
     this.version++;
   }
 
+  private syncGunStackMods(gun: GunId): void {
+    const mods = [...this.gun(gun).mods];
+    for (const s of this.stacks) if (s.id === gun) s.mods = [...mods];
+  }
+
   /** A mod from the bag onto a gun (the one already in that slot back into the bag). */
   attachMod(gun: GunId, mod: ModId): boolean {
     if (!MOD_FITS[mod].includes(gun) || this.count(mod) === 0) return false;
@@ -182,6 +360,7 @@ export class Inventory {
       this.add(old, 1);
     }
     inst.mods.push(mod);
+    this.syncGunStackMods(gun);
     this.version++;
     return true;
   }
@@ -190,6 +369,7 @@ export class Inventory {
     const inst = this.gun(gun);
     if (!inst.mods.includes(mod) || this.add(mod, 1) === 0) return false;
     inst.mods = inst.mods.filter((m) => m !== mod);
+    this.syncGunStackMods(gun);
     this.version++;
     return true;
   }
@@ -233,27 +413,41 @@ export class Inventory {
     return take;
   }
 
-  wearByUid(uid: string): boolean {
-    const s = this.stackByUid(uid);
-    if (!s) return false;
-    const id = s.id;
-    const slot = ITEMS[id].wear?.slot;
-    if (!slot) return false;
+  private swapWearSlot(slot: WearSlot, id: ItemId, dirt: number, tint: number | undefined, helmetHits?: number, plate?: ArmorPlateState | null): boolean {
     const old = this.worn[slot];
     const oldDirt = this.wornDirt[slot];
     const oldTint = this.wornTint[slot];
-    const dirt = s.dirt ?? 0;
-    const tint = s.tint;
-    this.removeByUid(uid, 1);
-    if (old && this.add(old, 1, oldDirt, oldTint) === 0) {
-      this.add(id, 1, dirt, tint);
+    const oldHelmetHits = slot === 'head' ? this.wornHelmetHits : undefined;
+    const oldPlate = slot === 'vest' ? this.wornPlate : undefined;
+    if (old && this.add(old, 1, oldDirt, oldTint, undefined, { helmetHits: oldHelmetHits, plate: oldPlate }) === 0) {
       return false;
     }
     this.worn[slot] = id;
     this.wornDirt[slot] = dirt;
     if (tint !== undefined) this.wornTint[slot] = tint;
     else delete this.wornTint[slot];
+    if (slot === 'head') this.wornHelmetHits = helmetHits ?? (dirt >= 1 ? 9 : 0);
+    if (slot === 'vest') this.wornPlate = plate !== undefined ? plate : defaultPlateForVest(id);
     this.version++;
+    return true;
+  }
+
+  wearByUid(uid: string): boolean {
+    const s = this.stackByUid(uid);
+    if (!s) return false;
+    const id = s.id;
+    const slot = ITEMS[id].wear?.slot;
+    if (!slot) return false;
+    const dirt = s.dirt ?? 0;
+    const tint = s.tint;
+    const helmetHits = s.helmetHits;
+    const plate = s.plate;
+    const bagZone = s.bagZone;
+    this.removeByUid(uid, 1);
+    if (!this.swapWearSlot(slot, id, dirt, tint, helmetHits, plate)) {
+      this.add(id, 1, dirt, tint, undefined, { helmetHits, plate, bagZone });
+      return false;
+    }
     return true;
   }
 
@@ -267,13 +461,14 @@ export class Inventory {
     if (this.removeByUid(uid, 1) === 0) return false;
     const prev = this.hand;
     const prevWear = this.handWear;
+    const prevMods = prev && isGun(prev) ? [...this.gun(prev).mods] : undefined;
     this.hand = id;
     this.handWear = wear;
     if (mods?.length && isGun(id)) {
       const inst = this.gun(id);
       for (const m of mods) if (MOD_FITS[m].includes(id) && !inst.mods.some((x) => MODS[x].slot === MODS[m].slot)) inst.mods.push(m);
     }
-    if (prev && this.add(prev, 1, prevWear) === 0) {
+    if (prev && this.add(prev, 1, prevWear, undefined, prevMods) === 0) {
       this.hand = prev;
       this.handWear = prevWear;
       this.add(id, 1, wear, undefined, mods);
@@ -290,22 +485,15 @@ export class Inventory {
   wear(id: ItemId): boolean {
     const slot = ITEMS[id].wear?.slot;
     if (!slot || this.count(id) === 0) return false;
-    const old = this.worn[slot];
-    const oldDirt = this.wornDirt[slot];
-    const oldTint = this.wornTint[slot];
-    const dirt = this.peekDirt(id);
-    const tint = this.peekTint(id);
-    this.remove(id, 1);
-    if (old && this.add(old, 1, oldDirt, oldTint) === 0) {
-      this.add(id, 1, dirt, tint);
-      return false;
+    let lastStack: ItemStack | undefined;
+    for (let i = this.stacks.length - 1; i >= 0; i--) {
+      if (this.stacks[i].id === id) {
+        lastStack = this.stacks[i];
+        break;
+      }
     }
-    this.worn[slot] = id;
-    this.wornDirt[slot] = dirt;
-    if (tint !== undefined) this.wornTint[slot] = tint;
-    else delete this.wornTint[slot];
-    this.version++;
-    return true;
+    if (!lastStack) return false;
+    return this.wearByUid(ensureStackUid(lastStack));
   }
 
   /** Takes off into the backpack; false if it doesn't fit. */
@@ -318,10 +506,15 @@ export class Inventory {
       const reduce = slot === 'back' ? 0 : this.reduce;
       if ((this.rawWeight + ITEMS[id].weight) * (1 - reduce) > this.limit - pack.capacity + 1e-6) return false;
     }
-    if (this.add(id, 1, this.wornDirt[slot], this.wornTint[slot]) === 0) return false;
+    const meta: AddItemMeta = {};
+    if (slot === 'head') meta.helmetHits = this.wornHelmetHits;
+    if (slot === 'vest') meta.plate = this.wornPlate;
+    if (this.add(id, 1, this.wornDirt[slot], this.wornTint[slot], undefined, meta) === 0) return false;
     this.worn[slot] = null;
     this.wornDirt[slot] = 0;
     delete this.wornTint[slot];
+    if (slot === 'head') this.wornHelmetHits = 0;
+    if (slot === 'vest') this.wornPlate = null;
     this.version++;
     return true;
   }
@@ -329,33 +522,22 @@ export class Inventory {
   /** Takes a hand-held item from the backpack; the previous one goes back in. */
   equip(id: ItemId): boolean {
     if (!ITEMS[id].equip || this.hand === id) return false;
-    const wear = this.peekDirt(id);
-    if (this.remove(id, 1) === 0) return false;
-    const prev = this.hand;
-    const prevWear = this.handWear;
-    this.hand = id;
-    this.handWear = wear;
-    if (prev && this.add(prev, 1, prevWear) === 0) {
-      this.hand = prev;
-      this.handWear = prevWear;
-      this.add(id, 1, wear);
-      return false;
-    }
-    this.version++;
-    return true;
+    const match = this.stacks.find((s) => s.id === id);
+    if (!match) return false;
+    return this.equipByUid(ensureStackUid(match));
   }
 
   /** Hand → backpack; false if it doesn't fit. */
   holster(): boolean {
     if (!this.hand) return false;
-    if (this.add(this.hand, 1, this.handWear) === 0) return false;
+    const mods = isGun(this.hand) ? [...this.gun(this.hand).mods] : undefined;
+    if (this.add(this.hand, 1, this.handWear, undefined, mods) === 0) return false;
     this.hand = null;
     this.handWear = 0;
     this.version++;
     return true;
   }
 
-  /** A blow of the weapon in hand landed: it wears by one of its blows. True when it just broke (gone from the hand). */
   /** One blow's wear of the weapon in hand (`rate`: the skill makes it less). True if it broke. */
   wearHand(rate = 1): boolean {
     const n = this.hand ? ITEMS[this.hand].durability : undefined;
@@ -369,14 +551,27 @@ export class Inventory {
   }
 
   serialize(): InventoryData {
+    const stackMeta: (StackMeta | null)[] = this.stacks.map((s) => {
+      const m: StackMeta = {};
+      if (s.mods?.length) m.mods = [...s.mods];
+      if (s.magAmmo !== undefined) m.magAmmo = s.magAmmo;
+      if (s.magCaliber) m.magCaliber = s.magCaliber;
+      if (s.plateHp !== undefined) m.plateHp = s.plateHp;
+      if (s.helmetHits !== undefined) m.helmetHits = s.helmetHits;
+      if (s.plate !== undefined) m.plate = s.plate ? { ...s.plate } : null;
+      return Object.keys(m).length > 0 ? m : null;
+    });
     return {
       stacks: this.stacks.map((s) => (s.tint !== undefined ? [s.id, s.count, s.dirt ?? 0, s.tint] : s.dirt !== undefined ? [s.id, s.count, s.dirt] : [s.id, s.count])),
       stackZones: this.stacks.map((s) => s.bagZone ?? null),
+      stackMeta,
       hand: this.hand,
       handWear: this.handWear,
       worn: { ...this.worn },
       wornDirt: { ...this.wornDirt },
       wornTint: { ...this.wornTint },
+      wornHelmetHits: this.wornHelmetHits,
+      wornPlate: this.wornPlate ? { ...this.wornPlate } : null,
       guns: JSON.parse(JSON.stringify(this.guns)) as Partial<Record<GunId, GunInst>>,
       quick: [...this.quick],
     };
@@ -388,17 +583,34 @@ export class Inventory {
       const [id, count, dirt, tint] = data.stacks[i];
       if (!ITEMS[id]) continue;
       const zone = data.stackZones?.[i];
+      const meta = data.stackMeta?.[i];
       const bagZone: BagSection | undefined = zone === 'rig' || zone === 'pockets' || zone === 'pack' ? zone : undefined;
       const s: ItemStack = onePiece(ITEMS[id])
-        ? { id, count, dirt: dirt ?? 0, ...(tint !== undefined ? { tint } : {}), ...(bagZone ? { bagZone } : {}) }
+        ? { id, count: 1, dirt: dirt ?? 0, ...(tint !== undefined ? { tint } : {}), ...(bagZone ? { bagZone } : {}) }
         : { id, count, ...(bagZone ? { bagZone } : {}) };
+      if (meta) {
+        if (meta.mods?.length) s.mods = meta.mods.filter((m) => (MOD_IDS as readonly string[]).includes(m));
+        if (meta.magAmmo !== undefined) s.magAmmo = meta.magAmmo;
+        if (meta.magCaliber) s.magCaliber = meta.magCaliber;
+        if (meta.plateHp !== undefined) s.plateHp = meta.plateHp;
+        if (meta.helmetHits !== undefined) s.helmetHits = meta.helmetHits;
+        if (meta.plate !== undefined && (meta.plate === null || (PLATE_IDS as readonly string[]).includes(meta.plate.id))) {
+          s.plate = meta.plate;
+        }
+      }
+      if (isMagItem(id) && s.magAmmo === undefined) {
+        s.magAmmo = magCapacityOf(id);
+        const cal = magCaliberOf(id);
+        if (cal) s.magCaliber = cal;
+      }
+      if (isPlateItem(id) && s.plateHp === undefined) {
+        s.plateHp = PLATE_SPECS[id].maxHp;
+      }
       ensureStackUid(s);
       this.stacks.push(s);
     }
     this.hand = data.hand && ITEMS[data.hand] ? data.hand : null;
     this.handWear = this.hand ? Math.min(1, Math.max(0, data.handWear ?? 0)) : 0;
-    // Older saves: a piece that moved to another slot (the SWAT vest) goes there; no bag slot yet → the
-    // school backpack everyone had built in.
     const saved: Partial<Worn> = { ...data.worn };
     for (const slot of WEAR_SLOTS) {
       const id = saved[slot];
@@ -417,6 +629,12 @@ export class Inventory {
       if (this.worn[slot] && tint !== undefined) this.wornTint[slot] = tint;
       else delete this.wornTint[slot];
     }
+    this.wornHelmetHits = this.worn.head ? Math.min(9, Math.max(0, data.wornHelmetHits ?? 0)) : 0;
+    this.wornPlate = this.worn.vest
+      ? data.wornPlate !== undefined
+        ? data.wornPlate
+        : defaultPlateForVest(this.worn.vest)
+      : null;
     for (const k of Object.keys(this.guns)) delete this.guns[k as GunId];
     for (const [id, g] of Object.entries(data.guns ?? {})) {
       if (!(id in GUNS) || !g) continue;

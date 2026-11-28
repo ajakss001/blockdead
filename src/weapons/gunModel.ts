@@ -577,6 +577,7 @@ export class GunModel {
     this.magOwn.visible = !ext;
     if (this.magExt) this.magExt.visible = !!ext;
     this.refreshMagRounds();
+    this.onChange?.();
   }
 
   /** Where the muzzle ends now (the suppressor's front with one on), gun frame. */

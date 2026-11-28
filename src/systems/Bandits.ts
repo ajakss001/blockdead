@@ -29,7 +29,7 @@ import { slerpBoneWorld, solveTwoBoneIK } from '../characters/ik';
 import { characterMaterial, LENS_TINT } from '../characters/material';
 import { CharacterRig, RagdollPose, stand } from '../characters/rig';
 import { tr } from '../core/i18n';
-import { ensureStackUid, type ItemId, type ItemStack, WEAR_SLOTS, type WearSlot } from '../data/items';
+import { type ArmorPlateState, ensureStackUid, type ItemId, type ItemStack, WEAR_SLOTS, type WearSlot } from '../data/items';
 import type { Ragdoll } from '../physics/ragdoll';
 import { BASE_LOOK, type Appearance, type Sex } from '../player/appearance';
 import { bodyFor, figureScale } from '../player/CharacterFigure';
@@ -38,10 +38,10 @@ import { gripHands } from '../player/grips';
 import { gunRigData } from '../player/gunPose';
 import { buildHeldModel, HELD, type HeldId } from '../player/held';
 import { GunModel } from '../weapons/gunModel';
-import { GUNS, type GunId, MOD_FITS, type ModId } from '../weapons/guns';
+import { type AmmoId, GUNS, type GunId, MOD_FITS, type ModId } from '../weapons/guns';
 import type { DoorNavSpot } from '../world/Doors';
 import { type BuildingDesc, FLOOR_H } from '../world/gen/highrise';
-import { applyZonalArmor, type HitZone } from './Armor';
+import { type ArmorHitResult, applyZonalArmor, defaultPlateForVest, type HitZone } from './Armor';
 import { type BlockedSpot, findBotPath, hasWalkableLine, type NavBox, type NavWaypoint } from './botNav';
 import type { CorpseData, CorpseSlotKey } from './Containers';
 import type { BlastSpec } from './Firearms';
@@ -267,7 +267,7 @@ export interface BanditWorld {
   removeRagdoll(rd: Ragdoll): void;
   zombies: ZombieSim;
   noise(x: number, y: number, z: number, r: number): void;
-  hurtPlayer(hp: number, fromX: number, fromZ: number, cause: string, zone?: HitZone): void;
+  hurtPlayer(hp: number, fromX: number, fromZ: number, cause: string, zone?: HitZone, caliber?: AmmoId, angleDeg?: number): void;
   placeAt(x: number, z: number): EchoPlace;
   openDoorNear?(x: number, y: number, z: number, radius?: number): boolean;
   isInteriorLoaded?(buildingId: number): boolean;
@@ -283,6 +283,7 @@ export interface BanditHit {
   dist: number;
   head: boolean;
   zone: HitZone;
+  angleDeg?: number;
   point: Vector3;
 }
 
@@ -563,6 +564,9 @@ export interface Bandit extends BanditTarget {
   ragdollPose: RagdollPose | null;
   ragdollDone: boolean;
   lootDropped: boolean;
+  helmetHits: number;
+  plate: ArmorPlateState | null;
+  lastArmorHit?: ArmorHitResult;
   hit(dmg: number, fromX: number, fromZ: number, head?: boolean, zone?: HitZone): boolean;
 }
 
@@ -2118,12 +2122,18 @@ export class Bandits {
       const headThreshold = b.crouching ? 0.98 : 1.44;
       const torsoThreshold = b.crouching ? 0.52 : 0.8;
       const head = relY >= headThreshold;
-      const zone: HitZone = head ? 'head' : relY >= torsoThreshold ? 'torso' : 'limbs';
+      const offsetFrac = Math.min(1, Math.hypot(hitX - cx, hitZ - cz) / Math.max(0.01, rad));
+      const angleDeg = (Math.asin(offsetFrac) * 180) / Math.PI;
+      const facingDot = Math.sin(b.yaw) * -d.x + Math.cos(b.yaw) * -d.z;
+      const faceUpper = headThreshold + (topH - headThreshold) * 0.56;
+      const isFace = head && facingDot > 0.35 && relY < faceUpper;
+      const zone: HitZone = isFace ? 'face' : head ? 'head' : relY >= torsoThreshold ? 'torso' : 'limbs';
       best = {
         bot: b,
         dist: t,
         head,
         zone,
+        angleDeg,
         point: new Vector3(hitX, hitY, hitZ),
       };
     }
@@ -2139,11 +2149,35 @@ export class Bandits {
     zone?: HitZone,
     attackerKind: 'player' | 'bot' = 'player',
     attackerId: number | null = null,
+    ballistics?: { caliber?: AmmoId; angleDeg?: number },
   ): boolean {
     if (b.isDead || b.state === 'dead') return false;
     const hitZone: HitZone = zone ?? (head ? 'head' : 'torso');
-    const armor = applyZonalArmor(dmg, hitZone, b.worn, b.wornDirt);
-    if (armor.armored && armor.hitSlot) {
+    const armor = ballistics
+      ? applyZonalArmor(dmg, hitZone, b.worn, b.wornDirt, {
+          caliber: ballistics.caliber,
+          angleDeg: ballistics.angleDeg,
+          helmetHits: b.helmetHits,
+          plate: b.plate,
+          lethalUnarmoredHead: true,
+        })
+      : applyZonalArmor(dmg, hitZone, b.worn, b.wornDirt);
+    b.lastArmorHit = armor;
+    if (armor.nextHelmetHits !== undefined) {
+      b.helmetHits = armor.nextHelmetHits;
+      const stHead = b.corpse.slots.head;
+      if (stHead) stHead.helmetHits = b.helmetHits;
+      if (armor.helmetJustBroke) {
+        b.wornDirt.head = 1;
+        if (stHead) stHead.dirt = 1;
+      }
+    }
+    if (armor.nextPlate !== undefined) {
+      b.plate = armor.nextPlate;
+      const stVest = b.corpse.slots.vest;
+      if (stVest) stVest.plate = b.plate;
+    }
+    if (armor.armored && armor.hitSlot && armor.nextHelmetHits === undefined && armor.nextPlate === undefined) {
       const nextDirt = Math.min(1, (b.wornDirt[armor.hitSlot] ?? 0) + 0.04);
       b.wornDirt[armor.hitSlot] = nextDirt;
       const st = b.corpse.slots[armor.hitSlot];
@@ -2655,6 +2689,8 @@ export class Bandits {
       ragdollPose: null,
       ragdollDone: false,
       lootDropped: false,
+      helmetHits: 0,
+      plate: defaultPlateForVest(worn.vest),
       hit: (dmg, fx, fz, head = false, zone?: HitZone) => this.hit(bot, dmg, fx, fz, head, zone),
     };
 
@@ -3233,7 +3269,7 @@ export class Bandits {
         hitDist = hitRes.dist;
         entityHitDist = hitRes.dist;
         const dmg = (g.damage[0] + g.damage[1]) * 0.42 * (shotGlass && hitRes.dist > solidWall ? 0.92 : 1);
-        this.hit(hitRes.bot, dmg, ox, oz, hitRes.head, hitRes.zone, 'bot', b.id);
+        this.hit(hitRes.bot, dmg, ox, oz, hitRes.head, hitRes.zone, 'bot', b.id, { caliber: g.caliber, angleDeg: hitRes.angleDeg });
       }
     } else if (targetIsPlayer) {
       const px = tx;
@@ -3257,9 +3293,11 @@ export class Bandits {
             const relY = hitY - playerFeetY;
             const headCut = playerCrouched ? 0.98 : 1.44;
             const torsoCut = playerCrouched ? 0.52 : 0.78;
-            const hitZone: HitZone = relY >= headCut ? 'head' : relY >= torsoCut ? 'torso' : 'limbs';
+            const isFace = relY >= headCut && relY < headCut + 0.1 && Math.random() < 0.25;
+            const hitZone: HitZone = isFace ? 'face' : relY >= headCut ? 'head' : relY >= torsoCut ? 'torso' : 'limbs';
+            const angleDeg = 20 + Math.random() * 52;
             const rawDmg = (g.damage[0] + g.damage[1]) * (b.role === 'boss' ? 0.28 : 0.24) * (shotGlass && proj > solidWall ? 0.92 : 1);
-            this.w.hurtPlayer(Math.max(6, Math.min(26, rawDmg)), b.pos.x, b.pos.z, 'Пулевое ранение от бандита', hitZone);
+            this.w.hurtPlayer(Math.max(6, Math.min(26, rawDmg)), b.pos.x, b.pos.z, 'Пулевое ранение от бандита', hitZone, g.caliber, angleDeg);
           }
         }
       }

@@ -3,12 +3,17 @@ import {
   type BagSection,
   dirtLabel,
   ensureStackUid,
+  isMagItem,
+  isPlateItem,
   type ItemDef,
   type ItemId,
   ITEMS,
   type ItemStack,
+  magCaliberOf,
+  magCapacityOf,
   noteText,
   onePiece,
+  PLATE_SPECS,
   useVerb,
   WEAR_STATS,
   type WearSlot,
@@ -18,14 +23,15 @@ import { type Skills, SKILLS, XP } from '../systems/Skills';
 import { blocker, craft, type CraftWorld, needsLine, RECIPES } from '../systems/Crafting';
 import type { GameContext } from '../GameContext';
 import type { Player } from '../player/Player';
+import { HELMET_MAX_HITS } from '../systems/Armor';
 import type { ContainerRef, Containers, CorpseData, CorpseSlotKey, CorpseZone } from '../systems/Containers';
 import type { Survival } from '../systems/Survival';
 import type { Appearance } from '../player/appearance';
 import { CONTAINER_SOUND, type ItemSound, sfx } from '../audio/Sound';
 import { CharacterPreview } from './CharacterPreview';
 import { isCustomItemIcon, itemIcon } from './pixelart';
-import { capacityOf, GUNS, isGun, MOD_FITS, MOD_IDS, MODS, type ModId, type ModSlot } from '../weapons/guns';
-import { Inventory, QUICK_SLOTS } from '../systems/Inventory';
+import { AMMO, type AmmoId, capacityOf, GUNS, isGun, MOD_FITS, MOD_IDS, MODS, type ModId, type ModSlot } from '../weapons/guns';
+import { Inventory, itemGridSize, POCKET_SLOTS, QUICK_SLOTS, RIG_SLOTS } from '../systems/Inventory';
 
 const SLOT_NAMES: Record<ModSlot, string> = { muzzle: 'Ствол', mag: 'Магазин', rail: 'Планка' };
 
@@ -79,22 +85,6 @@ type InvTab = 'gear' | 'health' | 'craft' | 'skills';
 type FilterCat = 'all' | 'weapons' | 'apparel' | 'supplies' | 'misc';
 type BagZone = 'rig' | 'pockets' | 'pack' | 'stash';
 
-/** Magazines occupy 1×2 vertical cells in rigs, backpacks, and containers. */
-const MAG_ITEMS: ReadonlySet<ItemId> = new Set<ItemId>([
-  'mag_ak',
-  'mag_m4',
-  'mag_g17',
-  'mag_m1911',
-  'mod_ext_mag_ak',
-  'mod_ext_mag_m4',
-  'mod_ext_mag_g17',
-]);
-
-function itemGridSize(id: ItemId): [number, number] {
-  return MAG_ITEMS.has(id) ? [1, 2] : [1, 1];
-}
-
-/** Where a dragged or selected item lives (bound to unique instance uid + container zone). */
 type Place =
   | { from: 'bag'; uid: string; id: ItemId; zone: BagZone }
   | { from: 'box'; uid: string; id: ItemId }
@@ -136,12 +126,11 @@ registerDataLocalizer((lang) => {
   SLOT_NAMES.rail = idx ? 'Rail' : 'Планка';
 });
 
-const RIG_SLOTS = 8;
-const POCKET_SLOTS = 4;
 const PACK_MIN_CELLS = 18;
 const BOX_MIN_CELLS = 18;
 const DRAG_THRESHOLD = 6;
 const DOUBLE_TAP_MS = 320;
+const MAG_LOAD_MS_PER_ROUND = 280;
 /** E and Esc close every game window (PC); Tab / I toggle the inventory. */
 const CLOSE_KEYS = ['KeyE', 'Escape', 'Tab', 'KeyI'];
 
@@ -173,6 +162,7 @@ export class InventoryPanel {
   private searchProgress = 0;
   private searchTimer: number | null = null;
   private drag: { place: Place; x: number; y: number; ghost: HTMLImageElement | null; pointer: number } | null = null;
+  private magLoad: { ammoUid: string; magUid: string; ammoId: AmmoId; total: number; done: number; timer: number } | null = null;
 
   constructor(
     private readonly ctx: GameContext,
@@ -248,6 +238,7 @@ export class InventoryPanel {
   close(viaEsc = false): void {
     if (!this.isOpen) return;
     this.stopSearch();
+    this.stopMagLoad();
     this.confirmNewChar = false;
     this.cancelDrag();
     this.isOpen = false;
@@ -445,81 +436,89 @@ export class InventoryPanel {
     return row;
   }
 
-  /** Partition carried stacks into rig, pockets, and backpack (honoring manual `bagZone` first). */
-  private partitionCarried(inv: Inventory): {
-    rigStacks: ItemStack[];
-    pocketStacks: ItemStack[];
-    packStacks: ItemStack[];
-    rigUsed: number;
-    pocketUsed: number;
-    packUsed: number;
-  } {
-    const rigStacks: ItemStack[] = [];
-    const pocketStacks: ItemStack[] = [];
-    const packStacks: ItemStack[] = [];
-    let rigUsed = 0;
-    let pocketUsed = 0;
-    let packUsed = 0;
-    const deferred: ItemStack[] = [];
-
-    for (const s of inv.stacks) {
-      ensureStackUid(s);
-      const [, ch] = itemGridSize(s.id);
-      if (s.bagZone === 'rig' && inv.worn.vest && rigUsed + ch <= RIG_SLOTS) {
-        rigStacks.push(s);
-        rigUsed += ch;
-      } else if (s.bagZone === 'pockets' && ch === 1 && pocketUsed + 1 <= POCKET_SLOTS) {
-        pocketStacks.push(s);
-        pocketUsed += 1;
-      } else if (s.bagZone === 'pack') {
-        packStacks.push(s);
-        packUsed += ch;
-      } else {
-        deferred.push(s);
-      }
-    }
-
-    for (const s of deferred) {
-      const def = ITEMS[s.id];
-      const [, ch] = itemGridSize(s.id);
-      if (inv.worn.vest && (MAG_ITEMS.has(s.id) || def.kind === 'ammo') && rigUsed + ch <= RIG_SLOTS) {
-        rigStacks.push(s);
-        rigUsed += ch;
-      } else if (ch === 1 && def.weight <= 0.6 && pocketUsed + 1 <= POCKET_SLOTS) {
-        pocketStacks.push(s);
-        pocketUsed += 1;
-      } else {
-        packStacks.push(s);
-        packUsed += ch;
-      }
-    }
-
-    return { rigStacks, pocketStacks, packStacks, rigUsed, pocketUsed, packUsed };
+  private stopMagLoad(): void {
+    if (!this.magLoad) return;
+    window.clearInterval(this.magLoad.timer);
+    this.magLoad = null;
   }
 
-  /** Center column: РАЗГРУЗКА (vest), КАРМАНЫ (pockets), РЮКЗАК (backpack), and БЫСТРЫЙ ДОСТУП (1–4). */
+  private startMagLoad(ammoUid: string, magUid: string, ammoId: AmmoId): void {
+    this.stopMagLoad();
+    const inv = this.host.inventory;
+    const ammo = inv.stackByUid(ammoUid);
+    const mag = inv.stackByUid(magUid);
+    if (!ammo || !mag || !isMagItem(mag.id) || magCaliberOf(mag.id) !== ammoId) return;
+    const cap = magCapacityOf(mag.id);
+    const cur = mag.magAmmo ?? 0;
+    const total = Math.min(Math.max(0, cap - cur), ammo.count);
+    if (total <= 0) {
+      this.ctx.hud.toast(tr('Магазин уже полон', 'Magazine already full'), 1000);
+      return;
+    }
+    this.selected = { from: 'bag', uid: magUid, id: mag.id, zone: mag.bagZone ?? 'rig' };
+    const timer = window.setInterval(() => {
+      const mLoad = this.magLoad;
+      if (!mLoad || !this.isOpen) {
+        this.stopMagLoad();
+        return;
+      }
+      const moved = inv.loadAmmoIntoMag(mLoad.ammoUid, mLoad.magUid, 1);
+      if (moved <= 0) {
+        this.stopMagLoad();
+        this.render();
+        return;
+      }
+      mLoad.done += moved;
+      sfx.gunMech('shell', 1.25);
+      if (mLoad.done >= mLoad.total || (inv.stackByUid(mLoad.magUid)?.magAmmo ?? 0) >= cap) {
+        this.stopMagLoad();
+        this.ctx.hud.toast(tr('Магазин заряжен', 'Magazine packed'), 1100);
+      }
+      this.render();
+    }, MAG_LOAD_MS_PER_ROUND);
+    this.magLoad = { ammoUid, magUid, ammoId, total, done: 0, timer };
+    this.render();
+  }
+
+  /** Center column: РАЗГРУЗКА (vest 4 mag + 4 pouch slots), КАРМАНЫ (pockets), РЮКЗАК (backpack), and БЫСТРЫЙ ДОСТУП (1–4). */
   private gearColumn(): HTMLElement {
     const inv = this.host.inventory;
     const col = el('div', 'inv__col inv__col-gear');
-    const { rigStacks, pocketStacks, packStacks, rigUsed, pocketUsed, packUsed } = this.partitionCarried(inv);
+    const { rigStacks, pocketStacks, packStacks, rigUsed, pocketUsed, packUsed } = inv.partitionCarried();
 
-    // 1. РАЗГРУЗКА (Tactical Rig) — 4×2 grid supporting 1×2 vertical magazines
+    // 1. РАЗГРУЗКА (Tactical Rig) — 6×2 grid (4 × 1×2 mag slots + 4 × 1×1 pouches)
     const rigSec = el('section', 'inv__section');
     const rigHead = el('div', 'inv__sec-head', tr('РАЗГРУЗКА', 'TACTICAL RIG'));
     const rigBody = el('div', 'inv__sec-split');
     rigBody.dataset.drop = 'bag:rig';
     const vestSlot = this.slotCell('vest', inv.worn.vest ? ITEMS[inv.worn.vest].name : tr('Разгрузка', 'Rig'), inv.worn.vest);
     vestSlot.classList.add('cell--featured');
-    const rigGrid = el('div', 'inv__mini-grid inv__mini-grid--4');
+    const rigGrid = el('div', 'inv__mini-grid inv__mini-grid--6');
     rigGrid.dataset.drop = 'bag:rig';
     for (const s of rigStacks) {
-      rigGrid.append(this.itemCell({ from: 'bag', uid: ensureStackUid(s), id: s.id, zone: 'rig' }, s.id, s.count));
+      rigGrid.append(this.itemCell({ from: 'bag', uid: ensureStackUid(s), id: s.id, zone: 'rig' }, s.id, s.count, s));
     }
     for (let i = rigUsed; i < RIG_SLOTS; i++) {
       rigGrid.append(el('div', `cell cell--empty${inv.worn.vest ? '' : ' cell--locked'}`));
     }
     rigBody.append(vestSlot, rigGrid);
     rigSec.append(rigHead, rigBody);
+    if (inv.worn.vest) {
+      const p = inv.wornPlate;
+      const isBroken = p?.id === 'plateBroken' || (p && p.hp <= 0);
+      const bar = el('div', `inv__plate-bar${isBroken ? ' is-broken' : ''}`);
+      const pLabel = !p
+        ? tr('Бронепластина: нет (вставьте в разгрузку)', 'Ballistic plate: none')
+        : isBroken
+          ? tr('Бронепластина: Разрушена (0%)', 'Ballistic plate: Shattered (0%)')
+          : `${ITEMS[p.id].name}: ${p.hp} / ${p.maxHp}`;
+      bar.append(el('span', '', pLabel), el('b', '', p ? `${Math.round((p.hp / Math.max(1, p.maxHp)) * 100)}%` : '0%'));
+      bar.addEventListener('click', () => {
+        this.selected = { from: 'slot', slot: 'vest' };
+        this.render();
+      });
+      rigSec.append(bar);
+    }
 
     // 2. КАРМАНЫ (Pockets) — 4×1 (only 1×1 items)
     const pocketsSec = el('section', 'inv__section');
@@ -528,7 +527,7 @@ export class InventoryPanel {
     const pocketsGrid = el('div', 'inv__mini-grid inv__mini-grid--4');
     pocketsGrid.dataset.drop = 'bag:pockets';
     for (const s of pocketStacks) {
-      pocketsGrid.append(this.itemCell({ from: 'bag', uid: ensureStackUid(s), id: s.id, zone: 'pockets' }, s.id, s.count));
+      pocketsGrid.append(this.itemCell({ from: 'bag', uid: ensureStackUid(s), id: s.id, zone: 'pockets' }, s.id, s.count, s));
     }
     for (let i = pocketUsed; i < POCKET_SLOTS; i++) pocketsGrid.append(el('div', 'cell cell--empty'));
     pocketsSec.append(pocketsGrid);
@@ -543,7 +542,7 @@ export class InventoryPanel {
     const packGrid = el('div', 'inv__grid');
     packGrid.dataset.drop = 'bag:pack';
     for (const s of packStacks) {
-      packGrid.append(this.itemCell({ from: 'bag', uid: ensureStackUid(s), id: s.id, zone: 'pack' }, s.id, s.count));
+      packGrid.append(this.itemCell({ from: 'bag', uid: ensureStackUid(s), id: s.id, zone: 'pack' }, s.id, s.count, s));
     }
     for (let n = packUsed; n < Math.max(PACK_MIN_CELLS, packUsed + 4); n++) {
       packGrid.append(el('div', 'cell cell--empty'));
@@ -562,7 +561,8 @@ export class InventoryPanel {
       cell.append(el('span', 'cell__qnum', String(i + 1)));
       if (qId) {
         const has = inv.has(qId);
-        const ic = icon(qId);
+        const mods = isGun(qId) ? inv.guns[qId]?.mods : undefined;
+        const ic = itemGraphic(qId, mods);
         if (!has) ic.classList.add('is-missing');
         cell.append(ic);
         const cnt = inv.count(qId);
@@ -649,7 +649,7 @@ export class InventoryPanel {
     for (const s of list) {
       const [, ch] = itemGridSize(s.id);
       used += ch;
-      grid.append(this.itemCell({ from: 'bag', uid: ensureStackUid(s), id: s.id, zone: 'stash' }, s.id, s.count));
+      grid.append(this.itemCell({ from: 'bag', uid: ensureStackUid(s), id: s.id, zone: 'stash' }, s.id, s.count, s));
     }
     for (let n = used; n < Math.max(BOX_MIN_CELLS, used + 2); n++) grid.append(el('div', 'cell cell--empty'));
     if (list.length === 0) pane.append(el('div', 'inv__empty', tr('В этой категории ничего нет', 'Nothing in this category')));
@@ -674,7 +674,7 @@ export class InventoryPanel {
     for (const s of items) {
       const [, ch] = itemGridSize(s.id);
       used += ch;
-      grid.append(this.itemCell({ from: 'box', uid: ensureStackUid(s), id: s.id }, s.id, s.count));
+      grid.append(this.itemCell({ from: 'box', uid: ensureStackUid(s), id: s.id }, s.id, s.count, s));
     }
     for (let n = used; n < Math.max(BOX_MIN_CELLS, used + 2); n++) grid.append(el('div', 'cell cell--empty'));
     if (allItems.length === 0) pane.append(el('div', 'inv__empty', tr('Ничего полезного', 'Nothing useful')));
@@ -714,7 +714,7 @@ export class InventoryPanel {
       if (slot === 'hand') cell.classList.add('cell--wide');
       const lbl = SLOT_LABELS[slot as Slot] ? tr(SLOT_LABELS[slot as Slot][0], SLOT_LABELS[slot as Slot][1]) : slot;
       if (st) {
-        cell.append(icon(st.id));
+        cell.append(itemGraphic(st.id, st.mods));
         if (st.mods?.length) cell.append(el('span', 'cell__count', `+${st.mods.length}`));
         cell.title = ITEMS[st.id].name;
         const place: Place = { from: 'corpseSlot', slot, id: st.id };
@@ -782,7 +782,7 @@ export class InventoryPanel {
         for (const s of z.items) {
           const [, ch] = itemGridSize(s.id);
           used += ch;
-          grid.append(this.itemCell({ from: 'corpseZone', cz: z.cz, uid: ensureStackUid(s), id: s.id }, s.id, s.count));
+          grid.append(this.itemCell({ from: 'corpseZone', cz: z.cz, uid: ensureStackUid(s), id: s.id }, s.id, s.count, s));
         }
         for (let n = used; n < z.minCells; n++) grid.append(el('div', 'cell cell--empty'));
         if (z.items.length === 0) sec.append(el('div', 'inv__empty', tr('Пусто', 'Empty')));
@@ -815,19 +815,38 @@ export class InventoryPanel {
     }
 
     const head = el('div', 'inv__insp-head');
-    head.append(icon(id, 'inv__card-icon'));
+    const stack = this.stackAt(sel);
+    const inv = this.host.inventory;
+    const itemMods = stack?.mods ?? (isGun(id) ? inv.guns[id]?.mods : undefined);
+    head.append(itemGraphic(id, itemMods, 'inv__card-icon'));
     const text = el('div', 'inv__card-text');
     const def = ITEMS[id];
-    const stack = this.stackAt(sel);
     const dirt = def.wear ? this.dirtAt(sel) : null;
     const worn = def.durability ? this.dirtAt(sel) : null;
-    const modNames = stack?.mods?.length ? stack.mods.map((m) => MODS[m].name).join(', ') : '';
+    const modNames = itemMods?.length ? itemMods.map((m) => MODS[m].name).join(', ') : '';
+    const helmetHits = def.wear?.slot === 'head' ? (sel.from === 'slot' ? inv.wornHelmetHits : (stack?.helmetHits ?? (dirt && dirt >= 1 ? HELMET_MAX_HITS : 0))) : null;
+    const helmetBroken = helmetHits !== null && (helmetHits >= HELMET_MAX_HITS || (dirt ?? 0) >= 1);
+    const magExtra = isMagItem(id)
+      ? ` · ${stack?.magAmmo ?? magCapacityOf(id)}/${magCapacityOf(id)}${magCaliberOf(id) ? ` (${AMMO[magCaliberOf(id)!].name})` : ''}`
+      : '';
+    const plateExtra = isPlateItem(id)
+      ? ` · ${id === 'plateBroken' ? tr('Разрушена (0%)', 'Shattered (0%)') : `${stack?.plateHp ?? PLATE_SPECS[id].maxHp}/${PLATE_SPECS[id].maxHp}`}`
+      : '';
     const info =
       describe(def) +
+      magExtra +
+      plateExtra +
       (modNames ? ` · ${modNames}` : '') +
+      (helmetHits !== null
+        ? helmetBroken
+          ? ` · ${tr('Шлем сломан (защита 0%)', 'Helmet broken (0% protection)')}`
+          : ` · ${tr('Попадания в шлем', 'Helmet hits')}: ${HELMET_MAX_HITS - helmetHits}/${HELMET_MAX_HITS}`
+        : '') +
       (dirt !== null ? ` · ${tr('грязь', 'dirt')} ${Math.round(dirt * 100)}% (${dirtLabel(dirt)})` : '') +
       (worn !== null ? ` · ${tr('прочность', 'durability')} ${Math.max(1, Math.round((1 - worn) * 100))}%` : '');
-    text.append(el('div', 'inv__card-name', def.name), el('div', 'inv__card-info', info));
+    const titleName = helmetBroken ? `${def.name} · ${tr('Шлем сломан', 'Broken')}` : def.name;
+    const nameEl = el('div', `inv__card-name${helmetBroken ? ' is-crit' : ''}`, titleName);
+    text.append(nameEl, el('div', 'inv__card-info', info));
     head.append(text);
     card.append(head);
 
@@ -841,6 +860,78 @@ export class InventoryPanel {
       actions.append(b);
     }
     card.append(actions);
+
+    if (sel.from === 'slot' && sel.slot === 'vest' && inv.worn.vest) {
+      const plateBox = el('div', 'inv__mods');
+      const curPlate = inv.wornPlate;
+      if (curPlate) {
+        const broken = curPlate.id === 'plateBroken' || curPlate.hp <= 0;
+        plateBox.append(
+          el(
+            'div',
+            'inv__hint',
+            broken
+              ? tr('Пластина: Разрушена (0% защиты) — замените', 'Plate: Shattered (0% protection) — replace')
+              : `${ITEMS[curPlate.id].name}: ${curPlate.hp} / ${curPlate.maxHp}`,
+          ),
+        );
+        const rm = el('button', 'inv__btn inv__btn--small inv__btn--quiet', tr('Снять пластину', 'Remove plate'));
+        rm.addEventListener('click', (e) => {
+          e.stopPropagation();
+          if (!inv.removePlate()) this.ctx.hud.toast(tr('Рюкзак переполнен', 'Backpack is full'));
+          else sfx.item('vest');
+          this.render();
+        });
+        plateBox.append(rm);
+      } else {
+        plateBox.append(el('div', 'inv__hint', tr('Плитник без пластины', 'No ballistic plate installed')));
+      }
+      for (const ps of inv.stacks) {
+        if (!isPlateItem(ps.id) || ps.id === 'plateBroken' || (ps.plateHp ?? PLATE_SPECS[ps.id].maxHp) <= 0) continue;
+        const pUid = ensureStackUid(ps);
+        const btn = el(
+          'button',
+          'inv__btn inv__btn--small',
+          `+ ${ITEMS[ps.id].name} (${ps.plateHp ?? PLATE_SPECS[ps.id].maxHp}/${PLATE_SPECS[ps.id].maxHp})`,
+        );
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          if (inv.installPlate(pUid)) sfx.item('vest');
+          this.render();
+        });
+        plateBox.append(btn);
+      }
+      card.append(plateBox);
+    }
+
+    if (sel.from === 'bag' && isMagItem(id)) {
+      const cap = magCapacityOf(id);
+      const cur = stack?.magAmmo ?? cap;
+      const cal = stack?.magCaliber ?? magCaliberOf(id);
+      if (this.magLoad && this.magLoad.magUid === sel.uid) {
+        const cancelBtn = el(
+          'button',
+          'inv__btn inv__btn--small inv__btn--quiet',
+          `${tr('Отменить зарядку', 'Cancel packing')} (${this.magLoad.done}/${this.magLoad.total})`,
+        );
+        cancelBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          this.stopMagLoad();
+          this.render();
+        });
+        card.append(cancelBtn);
+      } else if (cal && cur < cap) {
+        const ammoStack = inv.stacks.find((s) => s.id === cal && s.count > 0);
+        if (ammoStack) {
+          const loadBtn = el('button', 'inv__btn inv__btn--small', `${tr('Зарядить', 'Pack')} ${AMMO[cal].name}`);
+          loadBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            this.startMagLoad(ensureStackUid(ammoStack), sel.uid, cal);
+          });
+          card.append(loadBtn);
+        }
+      }
+    }
 
     if (place0(sel) && isGun(id)) card.append(this.gunMods(id));
     else if ((MOD_IDS as readonly string[]).includes(id))
@@ -946,14 +1037,40 @@ export class InventoryPanel {
     return pane;
   }
 
-  private itemCell(place: Place, id: ItemId, count: number): HTMLElement {
+  private itemCell(place: Place, id: ItemId, count: number, stack?: ItemStack): HTMLElement {
     const [, ch] = itemGridSize(id);
     const cell = el('div', `cell${ch === 2 ? ' cell--tall' : ''}`);
     cell.dataset.item = id;
     if ('uid' in place) cell.dataset.uid = place.uid;
     if (this.same(place, this.selected)) cell.classList.add('cell--sel');
-    cell.append(icon(id));
-    if (count > 1) cell.append(el('span', 'cell__count', String(count)));
+    const mods = stack?.mods ?? (isGun(id) ? this.host.inventory.guns[id]?.mods : undefined);
+    cell.append(itemGraphic(id, mods));
+    if (isMagItem(id)) {
+      const cap = magCapacityOf(id);
+      const ammo = stack?.magAmmo ?? cap;
+      const cal = stack?.magCaliber ?? magCaliberOf(id);
+      if (place.from === 'bag') {
+        cell.dataset.magUid = place.uid;
+        cell.dataset.magCal = cal ?? '';
+        cell.dataset.magFull = ammo >= cap ? '1' : '0';
+      }
+      const cls = `cell__mag-fill${ammo <= 0 ? ' is-empty' : ammo < cap * 0.5 ? ' is-low' : ''}`;
+      cell.append(el('span', cls, `${ammo}/${cap}`));
+      if (this.magLoad && place.from === 'bag' && this.magLoad.magUid === place.uid) {
+        const bar = el('div', 'cell__load-bar');
+        const fill = el('div', 'cell__load-fill');
+        fill.style.width = `${Math.round((this.magLoad.done / Math.max(1, this.magLoad.total)) * 100)}%`;
+        bar.append(fill);
+        cell.append(bar);
+      }
+    } else if (isPlateItem(id)) {
+      const maxHp = PLATE_SPECS[id].maxHp;
+      const hp = id === 'plateBroken' ? 0 : (stack?.plateHp ?? maxHp);
+      const cls = `cell__mag-fill${id === 'plateBroken' || hp <= 0 ? ' is-empty' : hp < maxHp * 0.5 ? ' is-low' : ''}`;
+      cell.append(el('span', cls, id === 'plateBroken' || hp <= 0 ? '0%' : `${hp}/${maxHp}`));
+    } else if (count > 1) {
+      cell.append(el('span', 'cell__count', String(count)));
+    }
     cell.title = ITEMS[id].name;
     this.bindCell(cell, place);
     return cell;
@@ -963,9 +1080,33 @@ export class InventoryPanel {
     const cell = el('div', 'cell cell--slot');
     cell.dataset.drop = `slot:${slot}`;
     const place: Place = { from: 'slot', slot };
+    const inv = this.host.inventory;
     if (id) {
-      cell.append(icon(id));
+      const mods = slot === 'hand' && isGun(id) ? inv.guns[id]?.mods : undefined;
+      cell.append(itemGraphic(id, mods));
       cell.title = ITEMS[id].name;
+      if (slot === 'head') {
+        const broken = inv.wornHelmetHits >= HELMET_MAX_HITS || inv.wornDirt.head >= 1;
+        if (broken) cell.classList.add('cell--broken');
+        cell.append(
+          el(
+            'span',
+            `cell__mag-fill${broken ? ' is-empty' : ''}`,
+            broken ? tr('СЛОМАН', '0%') : `${HELMET_MAX_HITS - inv.wornHelmetHits}/${HELMET_MAX_HITS}`,
+          ),
+        );
+      } else if (slot === 'vest') {
+        const p = inv.wornPlate;
+        const broken = p?.id === 'plateBroken' || (p !== null && p.hp <= 0);
+        if (broken) cell.classList.add('cell--broken');
+        cell.append(
+          el(
+            'span',
+            `cell__mag-fill${!p || broken ? ' is-empty' : p.hp < p.maxHp * 0.5 ? ' is-low' : ''}`,
+            !p ? '0/0' : broken ? '0%' : `${p.hp}/${p.maxHp}`,
+          ),
+        );
+      }
       if (this.same(place, this.selected)) cell.classList.add('cell--sel');
       this.bindCell(cell, place);
     } else {
@@ -1000,6 +1141,7 @@ export class InventoryPanel {
           e.stopPropagation();
           if (!inv.detachMod(id, on)) this.ctx.hud.toast(tr('Рюкзак переполнен', 'Backpack is full'));
           sfx.gunMech('magIn', 1.3);
+          this.host.syncBody();
           this.render();
         });
         row.append(b);
@@ -1011,6 +1153,7 @@ export class InventoryPanel {
           e.stopPropagation();
           inv.attachMod(id, m);
           sfx.gunMech('magIn', 1.3);
+          this.host.syncBody();
           this.render();
         });
         row.append(b);
@@ -1066,6 +1209,20 @@ export class InventoryPanel {
       return out;
     }
     const verb = useVerb(def);
+    if (isPlateItem(id) && id !== 'plateBroken' && this.host.inventory.worn.vest) {
+      out.push([
+        tr('Установить в разгрузку', 'Insert into vest'),
+        () => {
+          if (this.host.inventory.installPlate(place.uid)) {
+            sfx.item('vest');
+            this.selected = { from: 'slot', slot: 'vest' };
+          } else {
+            this.ctx.hud.toast(tr('Не удалось установить пластину', 'Cannot install plate'));
+          }
+          this.render();
+        },
+      ]);
+    }
     if (def.wear) out.push([tr('Надеть', 'Wear'), () => this.wear(place)]);
     else if (verb) out.push([verb, () => this.use(place)]);
     if (def.equip) out.push([tr('В руку', 'Equip'), () => this.equip(place)]);
@@ -1086,6 +1243,13 @@ export class InventoryPanel {
     });
   }
 
+  private clearDragHighlights(): void {
+    for (const t of this.root.querySelectorAll('.drop-hover')) t.classList.remove('drop-hover');
+    for (const t of this.root.querySelectorAll('.mag-compat-ok, .mag-compat-no')) {
+      t.classList.remove('mag-compat-ok', 'mag-compat-no');
+    }
+  }
+
   private onDragMove(e: PointerEvent): void {
     const d = this.drag;
     if (!d || e.pointerId !== d.pointer) return;
@@ -1098,7 +1262,19 @@ export class InventoryPanel {
       this.root.append(d.ghost);
     }
     d.ghost.style.transform = `translate(${e.clientX - 24}px, ${e.clientY - 24}px)`;
-    for (const t of this.root.querySelectorAll('.drop-hover')) t.classList.remove('drop-hover');
+    this.clearDragHighlights();
+    const dragId = this.itemAt(d.place);
+    if (dragId && dragId in AMMO && d.place.from === 'bag') {
+      for (const mCell of this.root.querySelectorAll<HTMLElement>('[data-mag-uid]')) {
+        const ok = mCell.dataset.magCal === dragId && mCell.dataset.magFull !== '1';
+        mCell.classList.add(ok ? 'mag-compat-ok' : 'mag-compat-no');
+      }
+      const magHit = document.elementFromPoint(e.clientX, e.clientY)?.closest<HTMLElement>('[data-mag-uid]');
+      if (magHit) {
+        magHit.classList.add('drop-hover');
+        return;
+      }
+    }
     this.dropAt(e.clientX, e.clientY)?.el.classList.add('drop-hover');
   }
 
@@ -1106,8 +1282,23 @@ export class InventoryPanel {
     const d = this.drag;
     if (!d || e.pointerId !== d.pointer) return;
     this.drag = null;
+    this.clearDragHighlights();
     if (d.ghost) {
       d.ghost.remove();
+      const dragId = this.itemAt(d.place);
+      if (dragId && dragId in AMMO && d.place.from === 'bag') {
+        const magHit = document.elementFromPoint(e.clientX, e.clientY)?.closest<HTMLElement>('[data-mag-uid]');
+        if (magHit?.dataset.magUid) {
+          if (magHit.dataset.magCal !== dragId) {
+            sfx.gunMech('dry');
+            this.ctx.hud.toast(tr('Неподходящий калибр для магазина!', 'Wrong caliber for this magazine!'), 1200);
+            this.render();
+          } else {
+            this.startMagLoad(d.place.uid, magHit.dataset.magUid, dragId as AmmoId);
+          }
+          return;
+        }
+      }
       const target = this.dropAt(e.clientX, e.clientY);
       if (target) {
         this.move(d.place, target.target);
@@ -1132,6 +1323,7 @@ export class InventoryPanel {
   }
 
   private cancelDrag(): void {
+    this.clearDragHighlights();
     this.drag?.ghost?.remove();
     this.drag = null;
   }
@@ -1171,6 +1363,14 @@ export class InventoryPanel {
     }
     if (to.startsWith('slot:')) {
       const slot = to.slice(5) as Slot;
+      if (slot === 'vest' && isPlateItem(id) && id !== 'plateBroken' && this.host.inventory.worn.vest && place.from === 'bag') {
+        if (this.host.inventory.installPlate(place.uid)) {
+          sfx.item('vest');
+          this.selected = { from: 'slot', slot: 'vest' };
+        }
+        this.render();
+        return;
+      }
       const fits = slot === 'hand' ? !!ITEMS[id].equip : ITEMS[id].wear?.slot === slot;
       if (!fits) {
         this.ctx.hud.toast(tr('Сюда не подходит', 'Does not fit here'), 900);
@@ -1243,7 +1443,7 @@ export class InventoryPanel {
     const inv = this.host.inventory;
     const [, ch] = itemGridSize(id);
     if (targetZone === 'pack') return true;
-    const part = this.partitionCarried(inv);
+    const part = inv.partitionCarried();
     if (targetZone === 'rig') {
       if (!inv.worn.vest) {
         this.ctx.hud.toast(tr('Наденьте разгрузку', 'Equip a tactical rig first'), 1100);
@@ -1367,7 +1567,15 @@ export class InventoryPanel {
     const beforeUids = new Set(inv.stacks.map((s) => ensureStackUid(s)));
 
     if (onePiece(ITEMS[id])) {
-      if (inv.add(id, 1, target.dirt ?? 0, target.tint, target.mods) > 0) {
+      if (
+        inv.add(id, 1, target.dirt ?? 0, target.tint, target.mods, {
+          magAmmo: target.magAmmo,
+          magCaliber: target.magCaliber,
+          plateHp: target.plateHp,
+          helmetHits: target.helmetHits,
+          plate: target.plate,
+        }) > 0
+      ) {
         this.host.containers.takeByUid(ref, uid, 1);
         got = 1;
       }
@@ -1390,6 +1598,11 @@ export class InventoryPanel {
       return true;
     }
     if (got > 0) sfx.item(itemTransferSound(id));
+    if (ref.type === 'droppedItem' && this.host.containers.contents(ref).length === 0) {
+      this.host.containers.removeLoose(ref.id);
+      this.close();
+      return true;
+    }
     this.selected = got > 0 && addedStackUid ? { from: 'bag', uid: addedStackUid, id, zone: 'pack' } : this.selected;
     this.render();
     return got > 0;
@@ -1510,7 +1723,13 @@ export class InventoryPanel {
       }
     } else {
       for (const s of [...this.host.containers.contents(ref)]) {
-        const got = this.host.inventory.add(s.id, s.count, s.dirt ?? 0, s.tint, s.mods);
+        const got = this.host.inventory.add(s.id, s.count, s.dirt ?? 0, s.tint, s.mods, {
+          magAmmo: s.magAmmo,
+          magCaliber: s.magCaliber,
+          plateHp: s.plateHp,
+          helmetHits: s.helmetHits,
+          plate: s.plate,
+        });
         if (got > 0) {
           this.host.containers.takeByUid(ref, ensureStackUid(s), got);
           noteSound(s.id);
@@ -1520,6 +1739,11 @@ export class InventoryPanel {
     }
     if (full) this.ctx.hud.toast(tr('Не всё влезло', 'Not everything fit'));
     if (movedCount > 0) sfx.item(bestSound);
+    if (ref.type === 'droppedItem' && this.host.containers.contents(ref).length === 0) {
+      this.host.containers.removeLoose(ref.id);
+      this.close();
+      return;
+    }
     this.selected = null;
     this.render();
   }
@@ -1652,6 +1876,22 @@ function icon(id: ItemId, cls = 'cell__icon'): HTMLImageElement {
   img.alt = ITEMS[id].name;
   img.draggable = false;
   return img;
+}
+
+function itemGraphic(id: ItemId, mods?: readonly ModId[], cls = 'cell__icon'): HTMLElement {
+  if (!isGun(id) || !mods?.length) return icon(id, cls);
+  const wrap = el('div', `icon-mod-wrap ${cls}`);
+  wrap.append(icon(id, 'icon-mod-base is-hd'));
+  for (const m of mods) {
+    const slot = MODS[m].slot;
+    const ov = document.createElement('img');
+    ov.className = `icon-mod-part icon-mod-part--${slot} icon-mod-part--${id}`;
+    ov.src = itemIcon(m);
+    ov.alt = MODS[m].name;
+    ov.draggable = false;
+    wrap.append(ov);
+  }
+  return wrap;
 }
 
 function place0(p: Place): boolean {

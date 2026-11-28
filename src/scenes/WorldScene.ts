@@ -243,6 +243,7 @@ const HELD: Partial<Record<ItemId, RightItem>> = { knife: 'knife', axe: 'axe', b
 /** The procedural, endless world: chunks stream around the player from a seed (?seed=…). */
 export class WorldScene implements IScene {
   readonly scene = new Scene();
+  private nextDropId = 2_050_000_000;
   // Near 0.1 m (the body keeps the eye 0.3 m off walls): twice the depth precision of 0.05 on phones.
   readonly camera = new PerspectiveCamera(BASE_VFOV, 1, 0.08, 120);
   overlay?: { scene: Scene; camera: PerspectiveCamera };
@@ -513,10 +514,42 @@ export class WorldScene implements IScene {
         this.hordes.hear(x, z, r);
         this.bandits.onNoise(x, z, r);
       },
-      hurtPlayer: (hp, fx, fz, cause, zone = 'torso') => {
-        const armor = applyZonalArmor(hp, zone, this.inventory.worn, this.inventory.wornDirt);
-        if (armor.armored && armor.hitSlot) {
-          this.inventory.wornDirt[armor.hitSlot] = Math.min(1, (this.inventory.wornDirt[armor.hitSlot] ?? 0) + 0.03);
+      hurtPlayer: (hp, fx, fz, cause, zone = 'torso', caliber, angleDeg) => {
+        const ballistic = caliber !== undefined || zone === 'head' || zone === 'face';
+        const armor = ballistic
+          ? applyZonalArmor(hp, zone, this.inventory.worn, this.inventory.wornDirt, {
+              caliber,
+              angleDeg,
+              helmetHits: this.inventory.wornHelmetHits,
+              plate: this.inventory.wornPlate,
+              lethalUnarmoredHead: true,
+            })
+          : applyZonalArmor(hp, zone, this.inventory.worn, this.inventory.wornDirt);
+        if (armor.nextHelmetHits !== undefined) {
+          this.inventory.wornHelmetHits = armor.nextHelmetHits;
+          if (armor.helmetJustBroke) {
+            this.inventory.wornDirt.head = 1;
+            this.inventory.version++;
+            this.ctx.hud.toast(tr('Шлем сломан! Защита 0%', 'Helmet broken! 0% protection'), 2000);
+          }
+        }
+        if (armor.nextPlate !== undefined) {
+          this.inventory.wornPlate = armor.nextPlate;
+          this.inventory.version++;
+          if (armor.plateJustBroke) {
+            this.ctx.hud.toast(tr('Бронепластина разрушена!', 'Armor plate shattered!'), 2000);
+          }
+        }
+        if (armor.ricochet) {
+          const p = this.player.controller.position;
+          this.particles.sparks(p.x, p.y + 1.6, p.z, 8);
+          sfx.ricochet(p);
+          sfx.armorHit();
+          this.ctx.hud.toast(tr('Рикошет от шлема!', 'Helmet ricochet!'), 1400);
+        } else if (armor.armored && armor.hitSlot) {
+          if (armor.nextHelmetHits === undefined && armor.nextPlate === undefined) {
+            this.inventory.wornDirt[armor.hitSlot] = Math.min(1, (this.inventory.wornDirt[armor.hitSlot] ?? 0) + 0.03);
+          }
           sfx.armorHit();
         }
         this.hurt(armor.damage, cause, true, new Vector3(fx, this.player.controller.position.y, fz));
@@ -826,6 +859,25 @@ export class WorldScene implements IScene {
       onVehicleBulletHit: (o, d, dist, at, playSound) => this.handleVehicleBulletHit(o, d, dist, at, playSound),
       onWorldBulletImpact: (at) => this.tryDetonateFuelBarrel(at),
       onReloadStart: () => this.bandits.onPlayerReloading(this.player.controller.position),
+      onDropWorldItem: (stack, pos) => {
+        const gy = this.interiors.surfaceY(pos.x, pos.z, pos.y) ?? layout.walkHeightAt(pos.x, pos.z);
+        const dropId = this.nextDropId++;
+        const yaw = this.player.controller.yaw;
+        const dropX = pos.x - Math.sin(yaw) * 0.45;
+        const dropZ = pos.z - Math.cos(yaw) * 0.45;
+        this.containers.addLoose(
+          {
+            id: dropId,
+            type: 'droppedItem',
+            x: dropX,
+            z: dropZ,
+            y: gy,
+            zone: this.chunks.zoneAt(dropX, dropZ),
+            box: [dropX, gy + 0.1, dropZ, 0.28, 0.16, 0.28, yaw],
+          },
+          [stack],
+        );
+      },
       handling: () => this.mods().firearms,
       place: () => this.echoPlace(),
       surfaceAt: () => this.surfaceAt(this.player.controller.position.x, this.player.controller.position.z, this.player.controller.position.y),
