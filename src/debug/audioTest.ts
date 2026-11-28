@@ -587,17 +587,28 @@ function testSoundEngineAndAllEvents(manifest: Record<SampleGroup, string[]>): v
     return { played: mock.played.slice(pStart).map((p) => p.group), surfaceLookups };
   };
 
-  // 1) Pistol empty reload must play adsPistol, gunMagOut, gunMagIn, gunBolt
+  // 1) Pistol empty reload must play adsPistol, gunMagOut, gunMagIn, gunRackPistolSlide
   const pRes = runGunTest('pistol_g17', 0, false, true, false);
   assert(
-    pRes.played.includes('adsPistol') && pRes.played.includes('gunMagOut') && pRes.played.includes('gunMagIn') && pRes.played.includes('gunBolt'),
+    pRes.played.includes('adsPistol') &&
+      pRes.played.includes('gunMagOut') &&
+      pRes.played.includes('gunMagIn') &&
+      pRes.played.includes('gunRackPistolSlide'),
     `Pistol reload missing sounds: [${pRes.played.join(', ')}]`,
   );
 
-  // 2) Rifle empty reload must play gunReloadRifle and NEVER gunBolt at the end
+  // 2) Rifle empty reload must play gunReloadRifle + synced bolt rack (pull & release on AK); tactical must NOT rack
   const rRes = runGunTest('rifle_ak', 0, false, true, false);
   assert(rRes.played.includes('gunReloadRifle'), `Rifle reload missing gunReloadRifle: [${rRes.played.join(', ')}]`);
-  assert(!rRes.played.includes('gunBolt'), `Rifle reload still played trailing bolt rack: [${rRes.played.join(', ')}]`);
+  assert(
+    rRes.played.includes('gunRackAkPull') && rRes.played.includes('gunRackAkRelease'),
+    `AK empty reload missing synced bolt rack sounds: [${rRes.played.join(', ')}]`,
+  );
+  const rtRes = runGunTest('rifle_ak', 10, true, true, false);
+  assert(
+    !rtRes.played.includes('gunRackAkPull') && !rtRes.played.includes('gunRackAkRelease'),
+    `AK tactical reload unexpectedly racked bolt: [${rtRes.played.join(', ')}]`,
+  );
 
   // 3) Shotgun 8-pellet blast against a wall must NOT run 8 surface raycasts
   const sRes = runGunTest('shotgun_pump', 6, true, false, true);

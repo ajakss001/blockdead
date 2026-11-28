@@ -7,6 +7,7 @@ import { CHECK_CHAMBER_MARKS, CHECK_MAG_MARKS, type GunAction, RELOAD_MARKS } fr
 import { basisQuat } from './armRig';
 import { GUN_TUNED } from './gunTuned';
 import { GRIPS, onGripsChanged, quat, vec } from './grips';
+import { applyReloadPoseOverlay } from './reloadPoseOverrides';
 
 /**
  * Firearms in first person (pure math, no meshes: the viewmodel applies it, test:anim checks it).
@@ -70,6 +71,11 @@ export interface GunPoseOut {
   onBolt: boolean;
   /** Optional explicit left-hand finger pose override during multi-phase actions (null = automatic). */
   leftPose: HandPose | null;
+  /** Optional explicit right-hand finger pose override (from Reload Pose Editor, null = automatic). */
+  rightPose: HandPose | null;
+  /** Optional additive IK elbow pole offsets (camera space, null = default). */
+  elbowPoleL: Vector3 | null;
+  elbowPoleR: Vector3 | null;
   /** The moving parts, m back along the gun: the slide / bolt, the pump. */
   slide: number;
   pump: number;
@@ -465,6 +471,9 @@ export function poseGun(id: GunId, inp: GunPoseInput, out: GunPoseOut): void {
   const reloading = a === 'reload' || a === 'reloadEmpty' || a === 'unjam' || a === 'loadStart' || a === 'loadOne' || a === 'loadEnd';
   out.boltLift = 0;
   out.leftPose = null;
+  out.rightPose = null;
+  out.elbowPoleL = null;
+  out.elbowPoleR = null;
   out.camPitch = 0;
   out.camRoll = 0;
   let rw = 0;
@@ -688,6 +697,8 @@ export function poseGun(id: GunId, inp: GunPoseInput, out: GunPoseOut): void {
   }
   // The keys: the left hand (what it holds goes with it).
   if (keys) keyLeft(keys, k, at, q, out);
+  const overlayKey = a === 'idle' && inp.ads > 0.5 ? 'aim' : a;
+  applyReloadPoseOverlay(id, overlayKey, k, out);
 }
 
 const _kA = { at: new Vector3(), q: new Quaternion() };
@@ -1212,6 +1223,9 @@ export function newGunPoseOut(): GunPoseOut {
     magQ: new Quaternion(),
     onBolt: false,
     leftPose: null,
+    rightPose: null,
+    elbowPoleL: null,
+    elbowPoleR: null,
     slide: 0,
     pump: 0,
     boltLift: 0,

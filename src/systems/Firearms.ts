@@ -532,11 +532,26 @@ export class Firearms {
         sfx.gunMech(g.action === 'pump' ? 'pump' : g.action === 'bolt' ? 'bolt' : 'magCheck', g.cls === 'pistol' ? 1.08 : 0.96);
         p.shake(0.04);
         break;
+      case 'rackPull':
+        if (id === 'rifle_ak') {
+          sfx.gunMech('rackAkPull', 0.94);
+          p.shake(0.05);
+        }
+        break;
       case 'rack':
-        // Rifles play trimmed mag-out + mag-in only on reload (no trailing bolt-rack); unjam still racks.
-        if ((id === 'rifle_ak' || id === 'rifle_m4a1') && gs.action === 'reloadEmpty') break;
-        mech(id === 'rifle_m4a1' ? 'boltCatch' : 'rack');
-        p.shake(0.1);
+        if (id === 'rifle_ak') {
+          sfx.gunMech('rackAkRelease', 0.95);
+          p.shake(0.11);
+        } else if (id === 'rifle_m4a1') {
+          sfx.gunMech('boltCatch', 1.02);
+          p.shake(0.09);
+        } else if (g.cls === 'pistol') {
+          sfx.gunMech('slideRelease', 1.06);
+          p.shake(0.07);
+        } else {
+          mech('rack');
+          p.shake(0.1);
+        }
         break;
       case 'cycle':
         mech(g.action === 'pump' ? 'pump' : 'bolt');

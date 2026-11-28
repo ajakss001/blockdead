@@ -135,7 +135,7 @@ const SLEEP_AFTER = 0.5;
 const SKIN = 0.05;
 const MAX_SPEED = 6;
 /** Once down, it goes heavier still: no limb keeps trembling against the floor. */
-const SETTLE_AFTER = 1.1;
+const SETTLE_AFTER = 0.75;
 const MAX_AWAKE = 3;
 
 const _v = new Vector3();
@@ -166,6 +166,8 @@ export class Ragdoll {
     this.world.allowSleep = false;
     (this.world.solver as unknown as { iterations: number }).iterations = 8;
     // Stiff contacts: a limb landing hard does not sink into the floor or a wall.
+    this.world.defaultContactMaterial.friction = 0.92;
+    this.world.defaultContactMaterial.restitution = 0.02;
     this.world.defaultContactMaterial.contactEquationStiffness = 1e8;
     this.world.defaultContactMaterial.contactEquationRelaxation = 2.5;
     // The floor, and the level round it.
@@ -186,8 +188,8 @@ export class Ragdoll {
         shape: new Box(new Vec3(hx, hy, hz)),
         position: new Vec3(pose.p.x, pose.p.y, pose.p.z),
         quaternion: new CQuat(pose.q.x, pose.q.y, pose.q.z, pose.q.w),
-        linearDamping: 0.08,
-        angularDamping: 0.45,
+        linearDamping: 0.28,
+        angularDamping: 0.55,
       });
       body.velocity.set(init.velocity.x, init.velocity.y, init.velocity.z);
       this.world.addBody(body);
@@ -318,8 +320,8 @@ export class Ragdoll {
     this.read();
     if (this.age >= SETTLE_AFTER && this.age - 1 / 60 < SETTLE_AFTER) {
       for (const b of this.bodies) {
-        b.linearDamping = 0.3;
-        b.angularDamping = 0.8;
+        b.linearDamping = 0.88;
+        b.angularDamping = 0.94;
       }
     }
     // Still: every part within a centimetre and a half (and three degrees) of where it was half a second
@@ -354,8 +356,8 @@ export class Ragdoll {
   private applyToppleImpulse(): void {
     if (this.bodies.length < PARTS) return;
     for (const b of this.bodies) {
-      b.linearDamping = 0.06;
-      b.angularDamping = 0.05;
+      b.linearDamping = 0.16;
+      b.angularDamping = 0.22;
     }
     const pelvis = this.bodies[PART.pelvis];
     const chest = this.bodies[PART.chest];
@@ -375,12 +377,12 @@ export class Ragdoll {
     // Lateral perpendicular axis breaks symmetrical two-knee kneeling bridges.
     const sx = -tz;
     const sz = tx;
-    chest.applyImpulse(new Vec3((tx * 4.5 + sx * 3.0) * chest.mass, -chest.mass * 1.5, (tz * 4.5 + sz * 3.0) * chest.mass));
-    head.applyImpulse(new Vec3((tx * 4.5 + sx * 3.0) * head.mass, -head.mass * 1.2, (tz * 4.5 + sz * 3.0) * head.mass));
-    pelvis.applyImpulse(new Vec3((-tx * 2.5 - sx * 4.2) * pelvis.mass, -pelvis.mass * 2.8, (-tz * 2.5 - sz * 4.2) * pelvis.mass));
+    chest.applyImpulse(new Vec3((tx * 2.4 + sx * 1.6) * chest.mass, -chest.mass * 1.8, (tz * 2.4 + sz * 1.6) * chest.mass));
+    head.applyImpulse(new Vec3((tx * 2.4 + sx * 1.6) * head.mass, -head.mass * 1.4, (tz * 2.4 + sz * 1.6) * head.mass));
+    pelvis.applyImpulse(new Vec3((-tx * 1.2 - sx * 2.0) * pelvis.mass, -pelvis.mass * 3.0, (-tz * 1.2 - sz * 2.0) * pelvis.mass));
     for (const leg of [PART.thighL, PART.thighR, PART.shinL, PART.shinR]) {
       const lb = this.bodies[leg];
-      lb.applyImpulse(new Vec3((-tx * 4.5 + sx * 2.0) * lb.mass, 0, (-tz * 4.5 + sz * 2.0) * lb.mass));
+      lb.applyImpulse(new Vec3((-tx * 2.0 + sx * 1.0) * lb.mass, 0, (-tz * 2.0 + sz * 1.0) * lb.mass));
     }
   }
 
@@ -399,6 +401,11 @@ export class Ragdoll {
       if (b.position.y < minY) {
         b.position.y = minY;
         if (b.velocity.y < 0) b.velocity.y = 0;
+        b.velocity.x *= 0.8;
+        b.velocity.z *= 0.8;
+        b.angularVelocity.x *= 0.85;
+        b.angularVelocity.y *= 0.85;
+        b.angularVelocity.z *= 0.85;
       }
     }
   }
@@ -413,6 +420,10 @@ export class Ragdoll {
         this.clampToGround();
         if (s >= 24 && !this.isStillUpright()) break;
       }
+    }
+    for (const b of this.bodies) {
+      b.velocity.set(0, 0, 0);
+      b.angularVelocity.set(0, 0, 0);
     }
     this.clampToGround();
     this.read();

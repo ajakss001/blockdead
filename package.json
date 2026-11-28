@@ -24,6 +24,7 @@
     "test:collisions": "node tools/vite-run.mjs src/debug/collisionAuditTest.ts",
     "test:guns": "node tools/vite-run.mjs src/debug/gunTest.ts",
     "test:p0": "node tools/vite-run.mjs src/debug/p0FixTest.ts",
+    "test:p1a": "node tools/vite-run.mjs src/debug/p1aTest.ts",
     "test:reload-seq": "node tools/vite-run.mjs src/debug/reloadSeqTest.ts",
     "test:gear": "node tools/vite-run.mjs src/debug/gearTest.ts",
     "test:zombies": "node tools/vite-run.mjs src/debug/zombieTest.ts",

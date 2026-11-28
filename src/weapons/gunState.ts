@@ -57,6 +57,7 @@ export type GunEvent =
   | { kind: 'chamberPull' }
   | { kind: 'chamberCheckRead'; loaded: boolean; jammed: boolean }
   | { kind: 'chamberClose' }
+  | { kind: 'rackPull' }
   | { kind: 'rack' }
   | { kind: 'shellIn' }
   | { kind: 'rocketIn' }
@@ -79,8 +80,8 @@ export interface GunInput {
   canFire: boolean;
 }
 
-/** Of a reload action, when (share of its time) the magazine leaves, the new one is in, the action is worked. */
-export const RELOAD_MARKS = { out: 0.28, in: 0.62, rack: 0.85 };
+/** Of a reload action, when (share of its time) the magazine leaves, the new one is in, the bolt is pulled and released. */
+export const RELOAD_MARKS = { out: 0.28, in: 0.62, rackPull: 0.76, rack: 0.85 };
 /** Marks of the Tarkov-style magazine weight/level check. */
 export const CHECK_MAG_MARKS = { out: 0.22, read: 0.45, in: 0.80 };
 /** Marks of the press-check / chamber inspection. */
@@ -307,27 +308,34 @@ export class GunState {
       return;
     }
     if (a !== 'reload' && a !== 'reloadEmpty' && a !== 'unjam') return;
-    const marks = a === 'unjam' ? [0.3, 1.1, 0.7] : [RELOAD_MARKS.out, RELOAD_MARKS.in, a === 'reloadEmpty' ? RELOAD_MARKS.rack : 2];
     if (this.cfg.feed === 'rocket') {
       if (this.marks === 0 && k >= RELOAD_MARKS.in) {
-        this.marks = 3;
+        this.marks = 4;
         // Loaded the moment it is in the tube: the model, the HUD and the trigger all read `chamber`.
         if (!this.inst.chamber && this.ammo.take(this.cfg.caliber, 1) > 0) this.inst.chamber = true;
         ev.push({ kind: 'rocketIn' });
       }
       return;
     }
-    if (this.marks === 0 && k >= marks[0]) {
+    const outMark = a === 'unjam' ? 0.3 : RELOAD_MARKS.out;
+    const inMark = a === 'unjam' ? 1.1 : RELOAD_MARKS.in;
+    const pullMark = a === 'reloadEmpty' ? RELOAD_MARKS.rackPull : 2;
+    const rackMark = a === 'unjam' ? 0.7 : a === 'reloadEmpty' ? RELOAD_MARKS.rack : 2;
+    if (this.marks === 0 && k >= outMark) {
       this.marks = 1;
       if (a === 'unjam') ev.push({ kind: 'magIn' });
       else ev.push({ kind: 'magOut', drop: a === 'reloadEmpty' && !this.refill });
     }
-    if (this.marks === 1 && a !== 'unjam' && k >= marks[1]) {
+    if (this.marks === 1 && a !== 'unjam' && k >= inMark) {
       this.marks = 2;
       ev.push({ kind: 'magIn' });
     }
-    if (this.marks < 3 && k >= marks[2]) {
+    if (this.marks < 3 && k >= pullMark) {
       this.marks = 3;
+      ev.push({ kind: 'rackPull' });
+    }
+    if (this.marks < 4 && k >= rackMark) {
+      this.marks = 4;
       ev.push({ kind: 'rack' });
     }
   }

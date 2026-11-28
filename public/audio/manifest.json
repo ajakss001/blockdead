@@ -271,5 +271,17 @@
   ],
   "uiEquipHelmet": [
     "ui/equip_helmet.wav"
+  ],
+  "gunRackAkPull": [
+    "weapons/rack_ak_pull.wav"
+  ],
+  "gunRackAkRelease": [
+    "weapons/rack_ak_release.wav"
+  ],
+  "gunRackM4Catch": [
+    "weapons/rack_m4_catch.wav"
+  ],
+  "gunRackPistolSlide": [
+    "weapons/rack_pistol_slide.wav"
   ]
 }

@@ -64,6 +64,156 @@ export function areFactionsHostile(a: FactionId, b: FactionId): boolean {
   return a !== b;
 }
 
+export type BotDifficultyTier = 'scavs' | 'pmc' | 'snipers' | 'black' | 'goons' | 'boss';
+
+export interface BotDifficultyProfile {
+  tier: BotDifficultyTier;
+  reactMin: number;
+  reactMax: number;
+  spreadRad: number;
+  shotgunSpreadRad: number;
+  aimTrackRate: number;
+  warmupRate: number;
+  flankFreq: number;
+  coverFreq: number;
+  grenadeEnabled: boolean;
+  suppressionRate: number;
+  positionQuality: number;
+}
+
+export const BOT_DIFFICULTY: Record<BotDifficultyTier, BotDifficultyProfile> = {
+  scavs: {
+    tier: 'scavs',
+    reactMin: 0.45,
+    reactMax: 0.65,
+    spreadRad: 0.078,
+    shotgunSpreadRad: 0.115,
+    aimTrackRate: 5.0,
+    warmupRate: 0.85,
+    flankFreq: 0.35,
+    coverFreq: 0.55,
+    grenadeEnabled: false,
+    suppressionRate: 0.45,
+    positionQuality: 0.65,
+  },
+  pmc: {
+    tier: 'pmc',
+    reactMin: 0.26,
+    reactMax: 0.39,
+    spreadRad: 0.052,
+    shotgunSpreadRad: 0.09,
+    aimTrackRate: 6.6,
+    warmupRate: 1.15,
+    flankFreq: 0.65,
+    coverFreq: 0.78,
+    grenadeEnabled: false,
+    suppressionRate: 0.85,
+    positionQuality: 0.9,
+  },
+  snipers: {
+    tier: 'snipers',
+    reactMin: 0.18,
+    reactMax: 0.28,
+    spreadRad: 0.025,
+    shotgunSpreadRad: 0.068,
+    aimTrackRate: 8.0,
+    warmupRate: 1.35,
+    flankFreq: 0.3,
+    coverFreq: 0.65,
+    grenadeEnabled: false,
+    suppressionRate: 0.65,
+    positionQuality: 1.0,
+  },
+  black: {
+    tier: 'black',
+    reactMin: 0.14,
+    reactMax: 0.22,
+    spreadRad: 0.032,
+    shotgunSpreadRad: 0.07,
+    aimTrackRate: 9.2,
+    warmupRate: 1.45,
+    flankFreq: 0.86,
+    coverFreq: 0.9,
+    grenadeEnabled: true,
+    suppressionRate: 1.2,
+    positionQuality: 1.2,
+  },
+  goons: {
+    tier: 'goons',
+    reactMin: 0.12,
+    reactMax: 0.20,
+    spreadRad: 0.026,
+    shotgunSpreadRad: 0.065,
+    aimTrackRate: 9.8,
+    warmupRate: 1.55,
+    flankFreq: 0.94,
+    coverFreq: 0.94,
+    grenadeEnabled: true,
+    suppressionRate: 1.35,
+    positionQuality: 1.3,
+  },
+  boss: {
+    tier: 'boss',
+    reactMin: 0.14,
+    reactMax: 0.22,
+    spreadRad: 0.03,
+    shotgunSpreadRad: 0.068,
+    aimTrackRate: 9.4,
+    warmupRate: 1.45,
+    flankFreq: 0.84,
+    coverFreq: 0.88,
+    grenadeEnabled: true,
+    suppressionRate: 1.25,
+    positionQuality: 1.25,
+  },
+};
+
+export function botDifficultyOf(b: { faction: FactionId; role: BotRole; spawnKind: SpawnKind }): BotDifficultyProfile {
+  if (b.role === 'goon_assault' || b.role === 'goon_support' || b.role === 'goon_marksman') {
+    return BOT_DIFFICULTY.goons;
+  }
+  if (b.role === 'boss' || b.faction === 'boss') {
+    return b.role === 'guard' ? BOT_DIFFICULTY.pmc : BOT_DIFFICULTY.boss;
+  }
+  if (b.faction === 'black') return BOT_DIFFICULTY.black;
+  if (b.faction === 'snipers' || b.spawnKind === 'sniper') return BOT_DIFFICULTY.snipers;
+  if (b.faction === 'bear' || b.faction === 'usec' || b.faction === 'pmc' || b.role === 'ambusher') {
+    return BOT_DIFFICULTY.pmc;
+  }
+  return BOT_DIFFICULTY.scavs;
+}
+
+export interface TargetThreatInput {
+  kind: 'player' | 'bot' | 'zombie';
+  dist: number;
+  visible: boolean;
+  armed: boolean;
+  recentBotDmg: number;
+  recentSquadDmg: number;
+  isAttackingSelf?: boolean;
+}
+
+/** Computes target priority score (recent squad/self damage highest, zombies suppressed unless point-blank). */
+export function computeTargetThreat(inp: TargetThreatInput): number {
+  if (!inp.visible || !Number.isFinite(inp.dist)) return -Infinity;
+  const distScore = Math.max(0, 65 - inp.dist * 1.35);
+  const visScore = 55;
+  const armedScore = inp.armed ? 48 : 0;
+  const dmgScore = Math.min(260, inp.recentBotDmg * 2.5) + Math.min(180, inp.recentSquadDmg * 1.6);
+
+  if (inp.kind === 'player') {
+    return visScore + armedScore + distScore + dmgScore;
+  }
+  if (inp.kind === 'bot') {
+    return 46 + armedScore + distScore * 0.92 + Math.min(200, inp.recentBotDmg * 2.2);
+  }
+  let closeBonus = 0;
+  if (inp.dist < 2.0) closeBonus = 340;
+  else if (inp.dist < 2.2) closeBonus = inp.isAttackingSelf ? 300 : 210;
+  else if (inp.dist < 2.5) closeBonus = inp.isAttackingSelf ? 150 : 88;
+  return 18 + Math.max(0, 24 - inp.dist * 1.6) + closeBonus;
+}
+
 const FOV_HALF_RAD = (58 * Math.PI) / 180; // 116 deg horizontal field of view
 const FIRE_CONE_RAD = (11 * Math.PI) / 180; // must aim within +/-11 deg of target before firing
 /** Unified movement bounds matched to PlayerController (walk 2.2, sprint 4.25, ADS ~43% of walk). */
@@ -283,6 +433,7 @@ interface SquadBlackboard {
   lastT: number;
   tokens: number[];
   grenadeCd: number;
+  recentPlayerDmg: number;
 }
 
 const HELI_PARTS: readonly ItemId[] = ['heliAvionics', 'heliFuelPump', 'heliBattery'];
@@ -389,6 +540,8 @@ export interface Bandit extends BanditTarget {
   targetLockT: number;
   lastAttackerKind: 'none' | 'player' | 'bot';
   lastAttackerId: number | null;
+  recentPlayerDmg: number;
+  recentBotDmg: number;
   noiseReactT: number;
   aimPos: Vector3;
   aimPosInit: boolean;
@@ -717,6 +870,11 @@ export class Bandits {
       b.targetLockT = Math.max(0, b.targetLockT - dt);
       b.noiseReactT = Math.max(0, b.noiseReactT - dt);
       b.lastHitT += dt;
+      const dmgDecay = Math.exp(-dt * 0.25);
+      b.recentPlayerDmg *= dmgDecay;
+      if (b.recentPlayerDmg < 0.05) b.recentPlayerDmg = 0;
+      b.recentBotDmg *= dmgDecay;
+      if (b.recentBotDmg < 0.05) b.recentBotDmg = 0;
       for (let k = b.blockedSpots.length - 1; k >= 0; k--) {
         b.blockedSpots[k].ttl -= dt;
         if (b.blockedSpots[k].ttl <= 0) b.blockedSpots.splice(k, 1);
@@ -801,19 +959,56 @@ export class Bandits {
         }
       }
 
+      const sq = this.getSquad(b.squadId);
       const zDist = nearZombie ? Math.hypot(nearZombie.pos.x - b.pos.x, nearZombie.pos.z - b.pos.z) : Infinity;
+      const zAttacking = Boolean(nearZombie && zDist < 2.4 && (nearZombie.state === 'chase' || nearZombie.state === 'attack'));
       const botTargetDist = nearHostileBot ? Math.hypot(nearHostileBot.pos.x - b.pos.x, nearHostileBot.pos.z - b.pos.z) : Infinity;
       const pDistVis = canSeePlayer ? distPlayer : Infinity;
 
+      const playerThreat = computeTargetThreat({
+        kind: 'player',
+        dist: pDistVis,
+        visible: canSeePlayer,
+        armed: playerArmed,
+        recentBotDmg: b.recentPlayerDmg,
+        recentSquadDmg: sq.recentPlayerDmg,
+      });
+      const botThreat = computeTargetThreat({
+        kind: 'bot',
+        dist: botTargetDist,
+        visible: nearHostileBot !== null,
+        armed: Boolean(nearHostileBot?.isGun),
+        recentBotDmg: nearHostileBot && b.lastAttackerKind === 'bot' && b.lastAttackerId === nearHostileBot.id ? b.recentBotDmg : 0,
+        recentSquadDmg: 0,
+      });
+      const zombieThreat = computeTargetThreat({
+        kind: 'zombie',
+        dist: zDist,
+        visible: nearZombie !== null,
+        armed: false,
+        recentBotDmg: 0,
+        recentSquadDmg: 0,
+        isAttackingSelf: zAttacking,
+      });
+
+      const currentLockThreat =
+        lockKind === 'player'
+          ? playerThreat
+          : lockKind === 'bot'
+            ? botThreat
+            : lockKind === 'zombie'
+              ? zombieThreat
+              : -Infinity;
+
       let override = false;
       if (lockKind !== 'none') {
-        if (b.lastHitT < 0.2 && b.lastAttackerKind === 'player' && lockKind !== 'player' && !playerDead) {
+        if (b.lastHitT < 0.25 && b.lastAttackerKind === 'player' && lockKind !== 'player' && !playerDead) {
           override = true;
           lockKind = 'player';
           b.investigateX = px;
           b.investigateZ = pz;
           b.investigateT = 10;
-        } else if (b.lastHitT < 0.2 && b.lastAttackerKind === 'bot' && b.lastAttackerId !== null && b.lastAttackerId !== b.lockedBotId) {
+        } else if (b.lastHitT < 0.25 && b.lastAttackerKind === 'bot' && b.lastAttackerId !== null && b.lastAttackerId !== b.lockedBotId) {
           const atk = this.list.find((o) => o.id === b.lastAttackerId && !o.isDead);
           if (atk) {
             override = true;
@@ -821,36 +1016,34 @@ export class Bandits {
             lockBot = atk;
           }
         }
+        if (!override && lockKind === 'zombie' && lockDist >= 2.2 && canSeePlayer && playerThreat > currentLockThreat) {
+          override = true;
+          lockKind = 'player';
+        }
         if (!override) {
-          const closestVis = Math.min(zDist, botTargetDist, pDistVis);
-          if (closestVis < 4.0 && closestVis < lockDist - 0.35) {
-            if (zDist === closestVis && lockKind !== 'zombie') {
-              override = true;
-              lockKind = 'zombie';
-              lockZombie = nearZombie;
-            } else if (botTargetDist === closestVis && nearHostileBot !== lockBot) {
-              override = true;
-              lockKind = 'bot';
-              lockBot = nearHostileBot;
-            } else if (pDistVis === closestVis && lockKind !== 'player') {
-              override = true;
-              lockKind = 'player';
-            }
+          if (nearZombie && zDist < 2.5 && lockKind !== 'zombie' && zombieThreat > currentLockThreat && zDist < lockDist - 0.35) {
+            override = true;
+            lockKind = 'zombie';
+            lockZombie = nearZombie;
+          } else if (nearHostileBot && botTargetDist < 4.0 && nearHostileBot !== lockBot && botThreat > currentLockThreat * 1.15 && botTargetDist < lockDist - 0.35) {
+            override = true;
+            lockKind = 'bot';
+            lockBot = nearHostileBot;
+          } else if (canSeePlayer && pDistVis < 4.0 && lockKind !== 'player' && playerThreat > currentLockThreat * 1.15) {
+            override = true;
+            lockKind = 'player';
           }
         }
       }
 
       if (lockKind === 'none' || override || b.targetLockT <= 0) {
         if (!override) {
-          if (zDist < 5.5 && zDist < botTargetDist && zDist < pDistVis) {
-            lockKind = 'zombie';
-            lockZombie = nearZombie;
-          } else if (canSeePlayer && pDistVis <= botTargetDist * 0.92 && pDistVis <= zDist) {
+          if (playerThreat >= botThreat && playerThreat >= zombieThreat && canSeePlayer) {
             lockKind = 'player';
-          } else if (nearHostileBot && botTargetDist <= zDist) {
+          } else if (botThreat >= zombieThreat && nearHostileBot) {
             lockKind = 'bot';
             lockBot = nearHostileBot;
-          } else if (nearZombie) {
+          } else if (nearZombie && zombieThreat > -Infinity) {
             lockKind = 'zombie';
             lockZombie = nearZombie;
           } else if (canSeePlayer) {
@@ -879,27 +1072,17 @@ export class Bandits {
       const activeZombie = lockKind === 'zombie' ? lockZombie : null;
       const choosePlayer = lockKind === 'player';
       const chooseBot = lockKind === 'bot' && lockBot !== null;
-      const isPro =
-        b.faction === 'bear' ||
-        b.faction === 'usec' ||
-        b.faction === 'pmc' ||
-        b.faction === 'black' ||
-        b.faction === 'boss' ||
-        b.faction === 'snipers' ||
-        b.role === 'guard' ||
-        b.role === 'goon_assault' ||
-        b.role === 'goon_support' ||
-        b.role === 'goon_marksman';
+      const diff = botDifficultyOf(b);
 
       if (b.role === 'ambusher' && !b.ambushTriggered) {
         if (choosePlayer || chooseBot || activeZombie || b.lastHitT < 2 || distPlayer < 4.5) {
           b.ambushTriggered = true;
           b.state = 'combat';
-          b.reactT = isPro ? 0.35 + Math.random() * 0.05 : 0.45 + Math.random() * 0.2;
+          b.reactT = diff.reactMin + Math.random() * (diff.reactMax - diff.reactMin);
         }
       } else if ((choosePlayer || chooseBot) && b.state !== 'combat') {
         b.state = 'combat';
-        b.reactT = isPro ? 0.35 + Math.random() * 0.05 : 0.45 + Math.random() * 0.2;
+        b.reactT = diff.reactMin + Math.random() * (diff.reactMax - diff.reactMin);
       }
 
       if (b.glintMesh) {
@@ -1254,6 +1437,7 @@ export class Bandits {
     const desiredPitch = Math.max(-0.55, Math.min(0.55, (ty - 1.38 - b.pos.y) / dist));
     b.aimPitch += (desiredPitch - b.aimPitch) * Math.min(1, dt * 8);
 
+    const combatDiff = botDifficultyOf(b);
     const turnToTarget = () => {
       b.yaw = turnTowardYaw(b.yaw, desiredYaw, b.maxTurnRate, dt);
       if (hasLOS) {
@@ -1262,7 +1446,7 @@ export class Bandits {
         b.investigateT = 10;
         this.updateAimTrack(b, tx, ty, tz, dt);
         const yawErr = Math.abs(angleDiff(b.yaw, desiredYaw));
-        if (yawErr < (20 * Math.PI) / 180) b.aimWarmupT += dt;
+        if (yawErr < (20 * Math.PI) / 180) b.aimWarmupT += dt * combatDiff.warmupRate;
         else if (yawErr > (35 * Math.PI) / 180) {
           b.aimWarmupT = 0;
           b.aimShots = 0;
@@ -1307,12 +1491,13 @@ export class Bandits {
       return 0;
     }
 
-    // Assault Goon throws a frag grenade when enemy takes cover or holds a room/corner 7..26 m away.
+    // Elite squads & assault goons throw frag grenades when enemy holds cover/corners 7..26 m away.
     const sq = this.getSquad(b.squadId);
-    if (b.role === 'goon_assault' && b.grenadeCd <= 0 && sq.grenadeCd <= 0 && targetIsPlayer && dist >= 7 && dist <= 26) {
-      if (!hasLOS || Math.random() < dt * 0.14) {
+    if (combatDiff.grenadeEnabled && b.grenadeCd <= 0 && sq.grenadeCd <= 0 && targetIsPlayer && dist >= 7 && dist <= 26) {
+      const chance = b.role === 'goon_assault' ? 0.14 : 0.1;
+      if (!hasLOS || Math.random() < dt * chance) {
         this.throwGrenade(b, tx, goalFootY, tz);
-        b.grenadeCd = 11 + Math.random() * 4;
+        b.grenadeCd = b.role === 'goon_assault' ? 11 + Math.random() * 4 : 15 + Math.random() * 5;
         sq.grenadeCd = 7.5;
       }
     }
@@ -1432,7 +1617,8 @@ export class Bandits {
 
     // 2) Seek initial or flanking cover while NOT in point-blank CQB (< 4.8 m) so ambushers/CQB fighters engage instead of turning tail.
     if (b.tacticState === 'NONE' && !bossDeadEnraged && dist >= 4.8 && b.role !== 'ambusher' && b.tacticTimer <= 0) {
-      const cov = this.findCoverNear(b, tx, ty, tz, 15, false);
+      const covRad = Math.round(12 + combatDiff.coverFreq * 5);
+      const cov = this.findCoverNear(b, tx, ty, tz, covRad, false);
       if (cov) {
         b.coverX = cov.x;
         b.coverZ = cov.z;
@@ -1443,7 +1629,7 @@ export class Bandits {
         b.tacticState = 'SEEK_COVER';
         b.peeksDone = 0;
       } else {
-        b.tacticTimer = 0.85;
+        b.tacticTimer = Math.max(0.45, 1.2 - combatDiff.coverFreq * 0.55);
       }
     }
 
@@ -1463,7 +1649,7 @@ export class Bandits {
         turnToTarget();
         this.resetAntiStuck(b);
         b.tacticState = 'IN_COVER';
-        b.tacticTimer = 1.0 + Math.random() * 1.5;
+        b.tacticTimer = Math.max(0.55, 1.45 - combatDiff.coverFreq * 0.55) + Math.random() * Math.max(0.5, 1.5 - combatDiff.coverFreq * 0.45);
         b.crouching = true;
         b.moveMode = 'idle';
         b.aiming = 0.2;
@@ -1533,7 +1719,7 @@ export class Bandits {
       b.peeksDone++;
       const coverValid = !!b.coverKey && b.coverT > 2.2;
       if (!coverValid || b.peeksDone >= 2 || bossDeadEnraged) {
-        const nextCov = !bossDeadEnraged ? this.findCoverNear(b, tx, ty, tz, 16, dist > 16) : null;
+        const nextCov = !bossDeadEnraged ? this.findCoverNear(b, tx, ty, tz, Math.round(13 + combatDiff.coverFreq * 4), combatDiff.flankFreq > 0.78 || dist > 16) : null;
         if (nextCov) {
           b.coverX = nextCov.x;
           b.coverZ = nextCov.z;
@@ -1618,7 +1804,7 @@ export class Bandits {
       this.moveOrOpenDoor(b, -nx, -nz, BOT_ADS_SPEED, dt);
       this.trackAntiStuck(b, -nx, -nz, BOT_ADS_SPEED, dt);
       moveSpeed = BOT_ADS_SPEED;
-    } else if (!b.hasFireToken || b.burstPause > 0 || bossDamaged) {
+    } else if (!b.hasFireToken || b.burstPause > 0 || bossDamaged || (combatDiff.flankFreq >= 0.8 && dist > 9 && b.burstLeft <= 1)) {
       b.moveMode = 'aim_walk';
       const sx = -nz * b.flankSign;
       const sz = nx * b.flankSign;
@@ -1631,7 +1817,8 @@ export class Bandits {
     }
 
     b.aiming = b.adsRaiseT <= 0 ? 1 : 0.35;
-    if (hasLOS && b.adsRaiseT <= 0 && b.fireCd <= 0 && b.reloadT <= 0 && b.healT <= 0 && b.burstPause <= 0 && dist < 40) {
+    const allowSuppressive = b.hasFireToken || combatDiff.suppressionRate >= 0.85 || Math.random() < combatDiff.suppressionRate;
+    if (hasLOS && b.adsRaiseT <= 0 && b.fireCd <= 0 && b.reloadT <= 0 && b.healT <= 0 && b.burstPause <= 0 && dist < 40 && allowSuppressive) {
       this.shootAt(b, tx, ty, tz, targetIsPlayer, inCar, targetBot, !b.hasFireToken, playerCrouched);
     }
     return moveSpeed;
@@ -1967,14 +2154,24 @@ export class Bandits {
     b.lastHitT = 0;
     b.lastAttackerKind = attackerKind;
     b.lastAttackerId = attackerId;
+    if (attackerKind === 'player') {
+      b.recentPlayerDmg = Math.min(400, b.recentPlayerDmg + 35);
+      const sqHit = this.getSquad(b.squadId);
+      sqHit.recentPlayerDmg = Math.min(400, sqHit.recentPlayerDmg + 35);
+      b.lockedKind = 'player';
+      b.targetLockT = Math.max(b.targetLockT, 2.2);
+    } else if (attackerKind === 'bot') {
+      b.recentBotDmg = Math.min(400, b.recentBotDmg + 35);
+    }
     b.flankSign = Math.random() < 0.5 ? -1 : 1;
     b.state = 'combat';
     b.ambushTriggered = true;
     b.investigateX = fromX;
     b.investigateZ = fromZ;
     b.investigateT = 10;
+    const hitDiff = botDifficultyOf(b);
     if (prevState !== 'combat') {
-      b.reactT = Math.max(b.reactT, b.faction === 'scavs' ? 0.35 : 0.2);
+      b.reactT = Math.max(b.reactT, hitDiff.reactMin * 0.75);
     }
 
     // Alert living squadmates within 18m
@@ -1984,6 +2181,9 @@ export class Bandits {
         mate.investigateX = fromX;
         mate.investigateZ = fromZ;
         mate.investigateT = 10;
+        if (attackerKind === 'player') {
+          mate.reactT = Math.min(mate.reactT, botDifficultyOf(mate).reactMax * 0.85);
+        }
       }
     }
 
@@ -2407,7 +2607,7 @@ export class Bandits {
       reloadPushGoalZ: rz,
       reloadPushT: 0,
       sprintBobPhase: Math.random() * Math.PI * 2,
-      grenadeCd: role === 'goon_assault' ? 2.5 : 99,
+      grenadeCd: botDifficultyOf({ faction, role, spawnKind }).grenadeEnabled && role !== 'goon_marksman' ? (role === 'goon_assault' ? 2.5 : 5.5 + Math.random() * 4) : 99,
       hasFireToken: true,
       flankSign: Math.random() < 0.5 ? -1 : 1,
       flankT: 0,
@@ -2432,6 +2632,8 @@ export class Bandits {
       targetLockT: 0,
       lastAttackerKind: 'none',
       lastAttackerId: null,
+      recentPlayerDmg: 0,
+      recentBotDmg: 0,
       noiseReactT: 0,
       aimPos: new Vector3(rx, sy + 1.35, rz),
       aimPosInit: false,
@@ -2800,8 +3002,7 @@ export class Bandits {
       b.aimPosInit = true;
       return;
     }
-    const isElite = b.faction === 'snipers' || b.faction === 'black' || b.role === 'boss';
-    const trackRate = isElite ? 7.5 : b.faction === 'bear' || b.faction === 'usec' || b.faction === 'pmc' || b.role === 'guard' ? 6.2 : 5.0;
+    const trackRate = botDifficultyOf(b).aimTrackRate;
     const alpha = 1 - Math.exp(-dt * trackRate);
     b.aimPos.lerp(_v3.set(tx, ty, tz), alpha);
   }
@@ -2995,28 +3196,10 @@ export class Bandits {
     const targetDist = _to.length() || 1;
     _to.divideScalar(targetDist);
 
-    const isEliteAim =
-      b.faction === 'snipers' ||
-      b.faction === 'black' ||
-      b.role === 'boss' ||
-      b.role === 'ambusher' ||
-      b.role === 'goon_assault' ||
-      b.role === 'goon_marksman';
-    const isTactical = b.faction === 'bear' || b.faction === 'usec' || b.faction === 'pmc' || b.role === 'guard' || b.role === 'goon_support';
+    const shootDiff = botDifficultyOf(b);
     const baseSpread =
-      b.faction === 'snipers' || b.role === 'goon_marksman'
-        ? 0.028
-        : isEliteAim
-          ? gId === 'shotgun_pump'
-            ? 0.075
-            : 0.038
-          : isTactical
-            ? gId === 'shotgun_pump'
-              ? 0.095
-              : 0.055
-            : gId === 'shotgun_pump'
-              ? 0.115
-              : 0.078;
+      (gId === 'shotgun_pump' ? shootDiff.shotgunSpreadRad : shootDiff.spreadRad) *
+      (b.role === 'goon_marksman' ? 0.85 : 1);
     // EFT accuracy warm-up: opening 1-2 sighting shots have wider spread before tightening on sustained sight
     const warmupMul =
       b.aimShots === 0
@@ -3025,7 +3208,8 @@ export class Bandits {
           ? 1.35
           : Math.max(1.0, 1.15 - Math.min(1, b.aimWarmupT / 2.0) * 0.15);
     const bushPenalty = this.w.bushOccludes?.(ox, oy, oz, rawAimX, rawAimY, rawAimZ) ? 1.85 : 1;
-    const spread = baseSpread * warmupMul * bushPenalty * (suppressive ? 2.0 : 1);
+    const suppressMul = suppressive ? (shootDiff.suppressionRate >= 1.2 ? 1.55 : 2.0) : 1;
+    const spread = baseSpread * warmupMul * bushPenalty * suppressMul;
     _to.x += (Math.random() - 0.5) * spread;
     _to.y += (Math.random() - 0.5) * spread * 0.65;
     _to.z += (Math.random() - 0.5) * spread;
@@ -3140,7 +3324,7 @@ export class Bandits {
   private getSquad(squadId: number): SquadBlackboard {
     let bb = this.squads.get(squadId);
     if (!bb) {
-      bb = { lastX: 0, lastY: 0, lastZ: 0, lastT: 0, tokens: [], grenadeCd: 0 };
+      bb = { lastX: 0, lastY: 0, lastZ: 0, lastT: 0, tokens: [], grenadeCd: 0, recentPlayerDmg: 0 };
       this.squads.set(squadId, bb);
     }
     return bb;
@@ -3163,6 +3347,8 @@ export class Bandits {
     for (const [sid, bb] of this.squads) {
       bb.lastT = Math.max(0, bb.lastT - dt);
       bb.grenadeCd = Math.max(0, bb.grenadeCd - dt);
+      bb.recentPlayerDmg *= Math.exp(-dt * 0.25);
+      if (bb.recentPlayerDmg < 0.05) bb.recentPlayerDmg = 0;
       bb.tokens = bb.tokens.filter((id) => aliveIds.has(id));
       if (!bySquad.has(sid)) {
         this.squads.delete(sid);

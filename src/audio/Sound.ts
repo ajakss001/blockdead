@@ -27,8 +27,12 @@ export type MixBus = 'weapons' | 'footsteps' | 'foley' | 'env' | 'music' | 'ui' 
 export type GunMech =
   | 'magOut'
   | 'magIn'
+  | 'rackPull'
+  | 'rackAkPull'
+  | 'rackAkRelease'
   | 'rack'
   | 'slideLock'
+  | 'slideRelease'
   | 'boltCatch'
   | 'pump'
   | 'bolt'
@@ -586,7 +590,12 @@ export class Sound {
     else if (kind === 'magOut') this.sample(out, t, 'gunMagOut', { rate: pitch, vary: 0.04, gain: 0.82 });
     else if (kind === 'magIn') this.sample(out, t, 'gunMagIn', { rate: pitch, vary: 0.04, gain: 0.88 });
     else if (kind === 'adsPistol') this.sample(out, t, 'adsPistol', { rate: pitch, vary: 0.04, gain: 0.54 });
-    else if (kind === 'rack' || kind === 'boltCatch' || kind === 'slideLock') {
+    else if (kind === 'rackAkPull') this.sample(out, t, 'gunRackAkPull', { rate: pitch, vary: 0.04, gain: 0.96 });
+    else if (kind === 'rackAkRelease') this.sample(out, t, 'gunRackAkRelease', { rate: pitch, vary: 0.04, gain: 1.02 });
+    else if (kind === 'rackPull') this.sample(out, t, 'gunRackAkPull', { rate: pitch * 1.12, vary: 0.04, gain: 0.72 });
+    else if (kind === 'boltCatch') this.sample(out, t, 'gunRackM4Catch', { rate: pitch, vary: 0.04, gain: 0.88 });
+    else if (kind === 'slideRelease') this.sample(out, t, 'gunRackPistolSlide', { rate: pitch, vary: 0.04, gain: 0.84 });
+    else if (kind === 'rack' || kind === 'slideLock') {
       const boltRate = pitch * (kind === 'rack' ? 1.08 : 1.24);
       this.sample(out, t, 'gunBolt', { rate: boltRate, vary: 0.04, gain: kind === 'slideLock' ? 0.52 : 0.64 });
     } else if (kind === 'draw' || kind === 'holster') {

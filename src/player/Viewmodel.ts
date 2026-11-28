@@ -25,7 +25,7 @@ import { clamp, damp } from '../core/math';
 import { FLASHLIGHT } from '../items/config';
 import { setLensGlow } from '../items/flashlight';
 import type { BodyId } from '../characters/assets';
-import { type ArmPose, HAND_OFFSET, HandsRig, hitTime, type ItemState, swingTime } from './armRig';
+import { type ArmPose, HAND_OFFSET, HandsRig, hitTime, type ItemState, POLE_L, POLE_R, swingTime } from './armRig';
 import { FpArms } from './fpArms';
 import { gripHands } from './grips';
 import { GRIP_X, GRIP_Z } from './hand';
@@ -140,8 +140,10 @@ export class Viewmodel {
   private readonly rifleClip = new Group();
   /** Set by the scene each frame while a gun is in hand. */
   readonly gunView: GunView = { action: 'idle', t: 0, duration: 1, open: false, ads: false, wall: 0, wallDist: 99, chamber: true, mag: 99, capacity: 99, mods: [] };
-  /** The pose of the gun this frame (read by test:anim, ?animdebug and the scene for the muzzle). */
+    /** The pose of the gun this frame (read by test:anim, ?animdebug and the scene for the muzzle). */
   readonly gunPose: GunPoseOut = newGunPoseOut();
+  /** Non-null while the F8 Reload Pose Editor is previewing/scrubbing a weapon action. */
+  editorPreview: { gunId: GunId; action: GunAction; k: number; ads: boolean } | null = null;
   private readonly gunIn: GunPoseInput = { ads: 0, sprint: 0, crouch: 0, wall: 0, lower: 0, pump: 0, action: 'idle', t: 0, duration: 1, sinceShot: -1, open: false, chamber: true, kickBack: 0, kickUp: 0, kickSide: 0, kickRoll: 0 };
   /** In the sights 0..1 (eased), and for how long (the aim wavers after STEADY s). */
   ads = 0;
@@ -577,6 +579,45 @@ export class Viewmodel {
     return g.holder;
   }
 
+  /** Immediately switches the displayed firearm without draw/holster fade (used by dev editors). */
+  forceGunImmediate(id: GunId): void {
+    this.gunHolder(id);
+    this.pendingItem = null;
+    this.item = id;
+    this.rightDown = 0;
+    for (const g of this.held.values()) g.visible = false;
+    for (const [gid, g] of this.guns) g.holder.visible = gid === id;
+    this.torch.visible = false;
+  }
+
+  /** Renders one scrubbed frame for the F8 Reload Pose Editor even while gameplay is paused. */
+  syncEditorPreview(dt = 0): void {
+    const pv = this.editorPreview;
+    if (!pv) return;
+    if (this.item !== pv.gunId) this.forceGunImmediate(pv.gunId);
+    const gv = this.gunView;
+    const prevAction = gv.action;
+    const prevT = gv.t;
+    const prevDur = gv.duration;
+    const prevAds = gv.ads;
+    const prevLiveAds = this.ads;
+    gv.action = pv.action;
+    gv.duration = 1;
+    gv.t = clamp(pv.k, 0, 1);
+    gv.ads = pv.ads;
+    this.ads = pv.ads ? 1 : 0;
+    this.sprintT = 0;
+    this.wallT = 0;
+    this.rightDown = 0;
+    this.torch.visible = false;
+    this.updateGun(dt, { lookX: 0, lookY: 0, stepPhase: 0, speed: 0, sprinting: false, flashlightOn: false });
+    gv.action = prevAction;
+    gv.t = prevT;
+    gv.duration = prevDur;
+    gv.ads = prevAds;
+    this.ads = prevLiveAds;
+  }
+
   /** The gun in hand: its pose (gunPose), both arms to its sockets, the moving parts, the sway. */
   private updateGun(dt: number, f: ViewmodelFrame): void {
     const id = this.item as GunId;
@@ -681,6 +722,10 @@ export class Viewmodel {
       _m4.makeTranslation(GRIP_X, 0, GRIP_Z).multiply(_m4b.makeRotationY(-out.rollR)).multiply(g.base);
       _m4.decompose(g.holder.position, g.holder.quaternion, g.holder.scale);
     }
+    rig.right.pole.copy(POLE_R);
+    rig.left.pole.copy(POLE_L);
+    if (out.elbowPoleR) rig.right.pole.add(out.elbowPoleR).normalize();
+    if (out.elbowPoleL) rig.left.pole.add(out.elbowPoleL).normalize();
     rig.right.solve(out.rightQ, out.rightGrip);
     rig.left.solve(out.leftQ, out.leftGrip);
     this.applyArm(this.armR, this.handR, this.uppers[0], rig.right.pose);
@@ -732,7 +777,7 @@ export class Viewmodel {
     this.root.rotation.set(this.swayY * 1.2, this.swayX * 2, this.swayX * 1.5);
     this.root.updateMatrixWorld(true);
     const hp = gripHands(id, true, true);
-    this.arms.setPose(0, hp.R, dt);
+    this.arms.setPose(0, out.rightPose ?? hp.R, dt);
     this.arms.setPose(1, out.leftPose ?? (out.onBolt ? hp.bolt : out.left === 'gun' ? hp.L : out.left === 'none' ? 'relaxed' : 'mag_pinch'), dt);
     this.arms.update(0, this.uppers[0], rig.right.pose.upperLen, this.armR, this.handR);
     this.arms.update(1, this.uppers[1], rig.left.pose.upperLen, this.armL, this.handL);

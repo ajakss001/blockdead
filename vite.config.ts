@@ -96,6 +96,39 @@ const gearFit: Plugin = {
   },
 };
 
+let reloadPosesSaved = 0;
+const reloadPoses: Plugin = {
+  name: 'dev-reloadposes',
+  apply: 'serve',
+  configureServer(server) {
+    server.middlewares.use('/__reloadposes', (req, res) => {
+      if (req.method !== 'POST') {
+        res.statusCode = 405;
+        res.end();
+        return;
+      }
+      let body = '';
+      req.on('data', (c) => (body += c));
+      req.on('end', () => {
+        try {
+          const data = JSON.parse(body) as Record<string, unknown>;
+          const round = (_k: string, v: unknown) => (typeof v === 'number' ? Math.round(v * 100000) / 100000 : v);
+          mkdirSync('public/data', { recursive: true });
+          reloadPosesSaved = Date.now();
+          writeFileSync('public/data/reloadPoses.json', `${JSON.stringify(data, round, 2)}\n`);
+          res.end('ok');
+        } catch (e) {
+          res.statusCode = 400;
+          res.end(String(e));
+        }
+      });
+    });
+  },
+  handleHotUpdate(ctx) {
+    if (ctx.file.endsWith('reloadPoses.json') && Date.now() - reloadPosesSaved < 3000) return [];
+  },
+};
+
 export default defineConfig({
   // Relative paths: Yandex/VK serve the build from an arbitrary sub-path inside an iframe.
   base: './',
@@ -107,5 +140,5 @@ export default defineConfig({
   // Module workers: the chunk worker imports three.js and the world generator.
   worker: { format: 'es' },
   server: { port: 5173, fs: { allow: [root, realRoot] } },
-  plugins: [shots, grips, gearFit],
+  plugins: [shots, grips, gearFit, reloadPoses],
 });

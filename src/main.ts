@@ -29,6 +29,7 @@ import { WorldScene } from './scenes/WorldScene';
 import { TestScene } from './scenes/TestScene';
 import { ColorblindFilter } from './ui/ColorblindFilter';
 import { MainMenu } from './ui/MainMenu';
+import { loadReloadPoses } from './player/reloadPoseOverrides';
 import { mountCrosshair, PlayOverlay } from './ui/PlayOverlay';
 import { Hud } from './ui/Hud';
 import { SettingsModal } from './ui/SettingsModal';
@@ -292,9 +293,13 @@ async function boot(): Promise<void> {
   applyGlobalSettings();
 
   if (import.meta.env.DEV) Object.assign(window, { __game: { ctx, scene, draw, postfx, settings, gamepad, settingsModal, mainMenu } });
+  void loadReloadPoses();
   if (params.has('animdebug') && scene instanceof WorldScene) {
     const vm = scene.viewmodel;
     void import('./debug/animDebug').then((m) => m.installAnimDebug(vm, uiEl));
+  }
+  if ((import.meta.env.DEV || params.has('devtools')) && scene instanceof WorldScene) {
+    void import('./debug/reloadPoseEditor').then((m) => m.installReloadPoseEditor(ctx, scene, params.has('devtools')));
   }
   if (import.meta.env.DEV && scene instanceof WorldScene) void import('./debug/devHarness').then((m) => m.installDevHarness(ctx, scene, draw));
 
