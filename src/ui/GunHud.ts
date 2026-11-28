@@ -3,7 +3,7 @@ import type { InputManager } from '../input/InputManager';
 import type { GunHudState } from '../systems/Firearms';
 import { type ItemId, ITEMS } from '../data/items';
 import { isCustomItemIcon, itemIcon } from './pixelart';
-import { GUNS } from '../weapons/guns';
+import { type GunId, GUNS } from '../weapons/guns';
 
 /**
  * The gun's HUD: rounds (in the magazine + chamber / in the pack), the fire mode and the name — it fades
@@ -36,6 +36,50 @@ export interface GunHudFrame {
 
 const WHITE = 'rgba(214,212,202,';
 
+function hudIconUrl(name: string): string {
+  return `${import.meta.env?.BASE_URL ?? '/'}icons/hud/${name}.png`;
+}
+
+function magFillLevel(magTotal: number, capacity: number): 0 | 1 | 2 | 3 | 4 | 5 {
+  if (magTotal <= 0) return 0;
+  const cap = Math.max(1, capacity);
+  if (magTotal >= cap) return 5;
+  const ratio = magTotal / cap;
+  if (ratio >= 0.75) return 4;
+  if (ratio >= 0.4) return 3;
+  if (ratio >= 0.15) return 2;
+  return 1;
+}
+
+function weaponIconPrefix(id: GunId): 'rifle' | 'pistol' | 'shotgun' | 'rpg' {
+  if (id === 'launcher_rpg') return 'rpg';
+  if (id === 'shotgun_pump') return 'shotgun';
+  if (id === 'pistol_g17' || id === 'pistol_m1911') return 'pistol';
+  return 'rifle';
+}
+
+function magCheckIconName(gun: GunHudState, isChamber: boolean, cs: 'loaded' | 'empty' | 'jammed'): string {
+  if (gun.id === 'launcher_rpg') {
+    if (gun.jammed || (!isChamber && gun.mag <= 0 && gun.reserve > 0)) return 'rpg_reload';
+    if (isChamber ? cs !== 'loaded' : gun.mag <= 0) return 'rpg_empty';
+    return 'rpg_loaded';
+  }
+  const prefix = weaponIconPrefix(gun.id);
+  if (gun.jammed || (isChamber && cs === 'jammed')) return `${prefix}_jam`;
+  if (isChamber) return `${prefix}_chamber_${cs === 'loaded' ? 'full' : 'empty'}`;
+  return `${prefix}_mag_${magFillLevel(gun.mag, gun.capacity)}`;
+}
+
+function modeIconName(gun: GunHudState): string {
+  if (gun.id === 'launcher_rpg') return 'mode_rpg_single';
+  if (gun.id === 'shotgun_pump') return 'mode_shotgun_pump';
+  if (gun.id === 'rifle_hunting') return 'mode_rifle_bolt';
+  if (gun.id === 'pistol_g17' || gun.id === 'pistol_m1911') return 'mode_pistol_semi';
+  const raw = gun.mode.toUpperCase();
+  const isAuto = raw.includes('АВТО') || raw.includes('AUTO');
+  return isAuto ? 'mode_rifle_auto' : 'mode_rifle_semi';
+}
+
 function magCheckStatus(magTotal: number, capacity: number): string {
   if (magTotal <= 0) return tr('Пуст', 'Empty');
   const cap = Math.max(1, capacity);
@@ -48,6 +92,7 @@ function magCheckStatus(magTotal: number, capacity: number): string {
 }
 
 function magCheckMode(gun: GunHudState): string {
+  if (gun.id === 'launcher_rpg') return tr('ОДИН.', 'SINGLE');
   const g = GUNS[gun.id];
   const raw = gun.mode.toUpperCase();
   if (raw.includes('АВТО') || raw.includes('AUTO')) return tr('АВТО', 'AUTO');
@@ -70,8 +115,12 @@ export class GunHud {
   private readonly mode = document.createElement('div');
   private readonly reload = document.createElement('div');
   private readonly magPopup = document.createElement('div');
+  private readonly magRow = document.createElement('div');
+  private readonly magIconImg = document.createElement('img');
   private readonly magStatus = document.createElement('span');
   private readonly magMode = document.createElement('div');
+  private readonly magModeIcon = document.createElement('img');
+  private readonly magModeText = document.createElement('span');
   private readonly textWrap = document.createElement('div');
   private readonly slots = document.createElement('div');
   private readonly slotEls: HTMLButtonElement[] = [];
@@ -101,16 +150,19 @@ export class GunHud {
     this.panel.append(this.textWrap, this.icon);
 
     this.magPopup.className = 'gunhud__magcheck';
-    const magRow = document.createElement('div');
-    magRow.className = 'gunhud__magcheck-row';
-    const magIcon = document.createElement('span');
-    magIcon.className = 'gunhud__magcheck-icon';
-    magIcon.innerHTML =
-      '<svg viewBox="0 0 18 22" width="14" height="17" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><path d="M5 2h8l1.2 11.2c.2 2.2.8 4.1 1.6 5.6l-5.2 1.2c-1-1.8-1.6-3.9-1.8-6.4L5 2Z"/><path d="M5.5 6.5h7.8M6 10.5h7.8" opacity=".55"/></svg>';
+    this.magRow.className = 'gunhud__magcheck-row';
+    this.magIconImg.className = 'gunhud__magcheck-icon-img';
+    this.magIconImg.alt = '';
+    this.magIconImg.draggable = false;
     this.magStatus.className = 'gunhud__magcheck-status';
-    magRow.append(magIcon, this.magStatus);
+    this.magRow.append(this.magIconImg, this.magStatus);
     this.magMode.className = 'gunhud__magcheck-mode';
-    this.magPopup.append(magRow, this.magMode);
+    this.magModeIcon.className = 'gunhud__magcheck-mode-img';
+    this.magModeIcon.alt = '';
+    this.magModeIcon.draggable = false;
+    this.magModeText.className = 'gunhud__magcheck-mode-text';
+    this.magMode.append(this.magModeIcon, this.magModeText);
+    this.magPopup.append(this.magRow, this.magMode);
 
     this.slots.className = 'quickslots';
     for (let i = 0; i < 4; i++) {
@@ -171,14 +223,21 @@ export class GunHud {
     }
     const showMag = !f.inVehicle && gun.magCheckLeft > 0;
     const showChamber = !f.inVehicle && !showMag && (gun.chamberCheckLeft ?? 0) > 0;
-    if (showMag || showChamber) {
-      let status: string;
+    const showMode = !f.inVehicle && !showMag && !showChamber && (gun.modeSwitchLeft ?? 0) > 0;
+    if (showMag || showChamber || showMode) {
+      const cs: 'loaded' | 'empty' | 'jammed' = gun.chamberCheckStatus ?? (gun.jammed ? 'jammed' : gun.chamber ? 'loaded' : 'empty');
+      let status = '';
       let warn = false;
       if (showMag) {
-        status = gun.jammed ? tr('Заклинило', 'Jammed') : magCheckStatus(gun.mag, gun.capacity);
+        status = gun.jammed
+          ? tr('Заклинило', 'Jammed')
+          : gun.id === 'launcher_rpg'
+            ? gun.mag > 0
+              ? tr('Заряжен', 'Loaded')
+              : tr('Пуст', 'Empty')
+            : magCheckStatus(gun.mag, gun.capacity);
         warn = gun.jammed || gun.mag <= 0;
-      } else {
-        const cs = gun.chamberCheckStatus ?? (gun.jammed ? 'jammed' : gun.chamber ? 'loaded' : 'empty');
+      } else if (showChamber) {
         status =
           cs === 'jammed'
             ? tr('Заклинило', 'Jammed')
@@ -187,17 +246,25 @@ export class GunHud {
               : tr('Патронник пуст', 'Chamber empty');
         warn = cs !== 'loaded';
       }
+      const statusIcon = showMode ? '' : magCheckIconName(gun, showChamber, cs);
       const modeText = magCheckMode(gun);
-      const key = `${gun.id}|${showChamber ? 'ch' : 'mg'}|${status}|${modeText}|${warn ? 1 : 0}|${getLang()}`;
+      const modeIcon = modeIconName(gun);
+      const kind = showMode ? 'md' : showChamber ? 'ch' : 'mg';
+      const key = `${gun.id}|${kind}|${statusIcon}|${status}|${modeIcon}|${modeText}|${warn ? 1 : 0}|${getLang()}`;
       if (key !== this.magKey) {
         this.magKey = key;
-        this.magStatus.textContent = status;
-        this.magStatus.style.color = warn ? '#f0867a' : '';
-        this.magMode.textContent = modeText;
+        this.magRow.hidden = showMode;
+        if (!showMode) {
+          this.magIconImg.src = hudIconUrl(statusIcon);
+          this.magStatus.textContent = status;
+          this.magStatus.style.color = warn ? '#f0867a' : '';
+        }
+        this.magModeIcon.src = hudIconUrl(modeIcon);
+        this.magModeText.textContent = modeText;
         this.magMode.hidden = !modeText;
       }
     }
-    this.magPopup.classList.toggle('is-visible', showMag || showChamber);
+    this.magPopup.classList.toggle('is-visible', showMag || showChamber || showMode);
 
     const wantReload = gun.mag === 0 && !gun.reloading && gun.reserve > 0;
     this.reload.hidden = !wantReload && !gun.jammed;

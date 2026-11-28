@@ -15,6 +15,16 @@ export interface HandOffset extends PartOffset {
   fingerPose?: HandPose | '';
 }
 
+export interface PinnedPart extends PartOffset {
+  basePos: [number, number, number];
+  baseQ: [number, number, number, number];
+}
+
+export interface PinnedHand extends HandOffset {
+  basePos: [number, number, number];
+  baseQ: [number, number, number, number];
+}
+
 export interface ReloadPoseKey {
   t: number;
   gun?: PartOffset;
@@ -26,6 +36,12 @@ export interface ReloadPoseKey {
 export interface ActionPoseTrack {
   interp: 'linear' | 'ease';
   keys: ReloadPoseKey[];
+  pinned?: {
+    gun?: PinnedPart;
+    left?: PinnedHand;
+    right?: PinnedHand;
+    mag?: PinnedPart;
+  };
 }
 
 export type ReloadPoseStore = Partial<Record<GunId, Partial<Record<string, ActionPoseTrack>>>>;
@@ -35,9 +51,31 @@ let activeStore: ReloadPoseStore = {};
 
 const _e = new Euler();
 const _dq = new Quaternion();
+const _qTmp = new Quaternion();
+const _qIdentity = new Quaternion();
+const _axisZ = new Vector3(0, 0, 1);
+
+interface SampledPart extends PartOffset {
+  qDelta?: Quaternion;
+}
+
+interface SampledHand extends HandOffset {
+  qDelta?: Quaternion;
+}
+
+interface SampledPoseKey extends ReloadPoseKey {
+  gun?: SampledPart;
+  left?: SampledHand;
+  right?: SampledHand;
+  mag?: SampledPart;
+}
 
 function hasVec(v?: [number, number, number]): boolean {
   return !!v && (v[0] !== 0 || v[1] !== 0 || v[2] !== 0);
+}
+
+function hasDelta(q?: Quaternion): boolean {
+  return !!q && q.angleTo(_qIdentity) > 1e-6;
 }
 
 function cloneV3(a?: [number, number, number]): [number, number, number] | undefined {
@@ -117,51 +155,113 @@ function lerpV3(
   return [lerpNum(va[0], vb[0], t), lerpNum(va[1], vb[1], t), lerpNum(va[2], vb[2], t)];
 }
 
-function interpPart(a: PartOffset | undefined, b: PartOffset | undefined, t: number): PartOffset | undefined {
-  if (!a && !b) return undefined;
+function rotToQuat(rot?: [number, number, number], tilt = 0, out = new Quaternion()): Quaternion {
+  const rx = rot?.[0] ?? 0;
+  const ry = rot?.[1] ?? 0;
+  const rz = (rot?.[2] ?? 0) + tilt;
+  if (rx === 0 && ry === 0 && rz === 0) return out.identity();
+  return out.setFromEuler(_e.set(rx, ry, rz, 'XYZ'));
+}
+
+function slerpDelta(
+  rotA: [number, number, number] | undefined,
+  tiltA: number,
+  rotB: [number, number, number] | undefined,
+  tiltB: number,
+  t: number,
+): Quaternion | undefined {
+  if (!rotA && !rotB && tiltA === 0 && tiltB === 0) return undefined;
+  const qA = rotToQuat(rotA, tiltA, new Quaternion());
+  const qB = rotToQuat(rotB, tiltB, new Quaternion());
+  return qA.slerp(qB, t);
+}
+
+function quatToRot(q: Quaternion, tilt = 0): [number, number, number] {
+  if (tilt !== 0) _qTmp.copy(q).multiply(_dq.setFromAxisAngle(_axisZ, -tilt));
+  else _qTmp.copy(q);
+  _e.setFromQuaternion(_qTmp, 'XYZ');
+  return [_e.x, _e.y, _e.z];
+}
+
+function passthroughPart(v: PartOffset): SampledPart {
+  return { ...(v.pos ? { pos: cloneV3(v.pos) } : {}), ...(v.rot ? { rot: cloneV3(v.rot) } : {}) };
+}
+
+function passthroughHand(v: HandOffset): SampledHand {
   return {
-    pos: lerpV3(a?.pos, b?.pos, t),
-    rot: lerpV3(a?.rot, b?.rot, t),
+    ...(v.pos ? { pos: cloneV3(v.pos) } : {}),
+    ...(v.rot ? { rot: cloneV3(v.rot) } : {}),
+    ...(v.wristTilt !== undefined ? { wristTilt: v.wristTilt } : {}),
+    ...(v.elbowPole ? { elbowPole: cloneV3(v.elbowPole) } : {}),
+    ...(v.fingerPose ? { fingerPose: v.fingerPose } : {}),
   };
 }
 
-function interpHand(a: HandOffset | undefined, b: HandOffset | undefined, t: number): HandOffset | undefined {
-  if (!a && !b) return undefined;
+function interpPart(a: PartOffset, b: PartOffset, t: number): SampledPart {
+  const qDelta = slerpDelta(a.rot, 0, b.rot, 0, t);
   return {
-    pos: lerpV3(a?.pos, b?.pos, t),
-    rot: lerpV3(a?.rot, b?.rot, t),
-    wristTilt: a?.wristTilt !== undefined || b?.wristTilt !== undefined ? lerpNum(a?.wristTilt ?? 0, b?.wristTilt ?? 0, t) : undefined,
-    elbowPole: lerpV3(a?.elbowPole, b?.elbowPole, t),
-    fingerPose: (t < 0.5 ? a?.fingerPose : b?.fingerPose) || a?.fingerPose || b?.fingerPose || '',
+    pos: lerpV3(a.pos, b.pos, t),
+    rot: qDelta ? quatToRot(qDelta, 0) : undefined,
+    qDelta,
   };
 }
 
-export function sampleTrack(track: ActionPoseTrack, k: number): ReloadPoseKey | null {
-  const keys = track.keys;
-  if (!keys || keys.length === 0) return null;
-  if (keys.length === 1) return keys[0];
-  const sorted = [...keys].sort((a, b) => a.t - b.t);
-  const tClamped = clamp(k, 0, 1);
-  if (tClamped <= sorted[0].t) return sorted[0];
-  const last = sorted[sorted.length - 1];
-  if (tClamped >= last.t) return last;
-  for (let i = 0; i < sorted.length - 1; i++) {
-    const a = sorted[i];
-    const b = sorted[i + 1];
-    if (tClamped <= b.t) {
+function interpHand(a: HandOffset, b: HandOffset, t: number): SampledHand {
+  const wristTilt = a.wristTilt !== undefined || b.wristTilt !== undefined ? lerpNum(a.wristTilt ?? 0, b.wristTilt ?? 0, t) : undefined;
+  const qDelta = slerpDelta(a.rot, a.wristTilt ?? 0, b.rot, b.wristTilt ?? 0, t);
+  return {
+    pos: lerpV3(a.pos, b.pos, t),
+    rot: qDelta ? quatToRot(qDelta, wristTilt ?? 0) : undefined,
+    wristTilt,
+    elbowPole: lerpV3(a.elbowPole, b.elbowPole, t),
+    fingerPose: (t < 0.5 ? a.fingerPose : b.fingerPose) || a.fingerPose || b.fingerPose || '',
+    qDelta,
+  };
+}
+
+function sampleChannel<T, R>(
+  sorted: ReloadPoseKey[],
+  k: number,
+  interp: 'linear' | 'ease',
+  pick: (ke: ReloadPoseKey) => T | undefined,
+  blend: (a: T, b: T, w: number) => R,
+  passthrough: (v: T) => R,
+): R | undefined {
+  const ch: { t: number; v: T }[] = [];
+  for (const ke of sorted) {
+    const v = pick(ke);
+    if (v !== undefined) ch.push({ t: ke.t, v });
+  }
+  if (ch.length === 0) return undefined;
+  if (ch.length === 1 || k <= ch[0].t) return passthrough(ch[0].v);
+  const last = ch[ch.length - 1];
+  if (k >= last.t) return passthrough(last.v);
+  for (let i = 0; i < ch.length - 1; i++) {
+    const a = ch[i];
+    const b = ch[i + 1];
+    if (k <= b.t) {
       const span = Math.max(1e-5, b.t - a.t);
-      const raw = clamp((tClamped - a.t) / span, 0, 1);
-      const w = track.interp === 'ease' ? easeInOutSine(raw) : raw;
-      return {
-        t: tClamped,
-        gun: interpPart(a.gun, b.gun, w),
-        left: interpHand(a.left, b.left, w),
-        right: interpHand(a.right, b.right, w),
-        mag: interpPart(a.mag, b.mag, w),
-      };
+      const raw = clamp((k - a.t) / span, 0, 1);
+      const w = interp === 'ease' ? easeInOutSine(raw) : raw;
+      return blend(a.v, b.v, w);
     }
   }
-  return last;
+  return passthrough(last.v);
+}
+
+/** Samples each track channel (gun, left, right, mag) independently over keys that define that channel. */
+export function sampleTrack(track: ActionPoseTrack, k: number): SampledPoseKey | null {
+  const keys = track.keys;
+  if (!keys || keys.length === 0) return null;
+  const sorted = [...keys].sort((a, b) => a.t - b.t);
+  const tClamped = clamp(k, 0, 1);
+  return {
+    t: tClamped,
+    gun: sampleChannel(sorted, tClamped, track.interp, (ke) => ke.gun, interpPart, passthroughPart),
+    left: sampleChannel(sorted, tClamped, track.interp, (ke) => ke.left, interpHand, passthroughHand),
+    right: sampleChannel(sorted, tClamped, track.interp, (ke) => ke.right, interpHand, passthroughHand),
+    mag: sampleChannel(sorted, tClamped, track.interp, (ke) => ke.mag, interpPart, passthroughPart),
+  };
 }
 
 function applyRot(q: Quaternion, rot?: [number, number, number], tilt = 0): void {
@@ -173,59 +273,95 @@ function applyRot(q: Quaternion, rot?: [number, number, number], tilt = 0): void
   q.multiply(_dq);
 }
 
-/** Applies optional additive offsets from `public/data/reloadPoses.json` independently per part over procedural `poseGun()` output. */
+function applyPartPose(pos: Vector3, q: Quaternion, off: SampledPart | undefined, pin: PinnedPart | undefined): boolean {
+  const src: SampledPart | undefined = pin ?? off;
+  if (!src) return false;
+  if (pin) {
+    pos.set(
+      pin.basePos[0] + (pin.pos?.[0] ?? 0),
+      pin.basePos[1] + (pin.pos?.[1] ?? 0),
+      pin.basePos[2] + (pin.pos?.[2] ?? 0),
+    );
+    q.set(pin.baseQ[0], pin.baseQ[1], pin.baseQ[2], pin.baseQ[3]);
+    applyRot(q, pin.rot, 0);
+    return true;
+  }
+  if (src.pos) {
+    pos.x += src.pos[0];
+    pos.y += src.pos[1];
+    pos.z += src.pos[2];
+  }
+  if (src.qDelta) q.multiply(src.qDelta);
+  else applyRot(q, src.rot, 0);
+  return hasVec(src.pos) || (src.qDelta ? hasDelta(src.qDelta) : hasVec(src.rot));
+}
+
+function applyHandPose(
+  grip: Vector3,
+  q: Quaternion,
+  off: SampledHand | undefined,
+  pin: PinnedHand | undefined,
+  setPole: (v: Vector3) => void,
+  setPose: (fp: HandPose) => void,
+): boolean {
+  const src: SampledHand | undefined = pin ?? off;
+  if (!src) return false;
+  if (pin) {
+    grip.set(
+      pin.basePos[0] + (pin.pos?.[0] ?? 0),
+      pin.basePos[1] + (pin.pos?.[1] ?? 0),
+      pin.basePos[2] + (pin.pos?.[2] ?? 0),
+    );
+    q.set(pin.baseQ[0], pin.baseQ[1], pin.baseQ[2], pin.baseQ[3]);
+    applyRot(q, pin.rot, pin.wristTilt ?? 0);
+  } else {
+    if (src.pos) {
+      grip.x += src.pos[0];
+      grip.y += src.pos[1];
+      grip.z += src.pos[2];
+    }
+    if (src.qDelta) q.multiply(src.qDelta);
+    else applyRot(q, src.rot, src.wristTilt ?? 0);
+  }
+  if (src.elbowPole && hasVec(src.elbowPole)) setPole(new Vector3(...src.elbowPole));
+  if (src.fingerPose) setPose(src.fingerPose);
+  return !!pin || hasVec(src.pos) || (src.qDelta ? hasDelta(src.qDelta) : hasVec(src.rot) || (src.wristTilt ?? 0) !== 0);
+}
+
+/** Applies optional additive offsets and whole-animation pins from `public/data/reloadPoses.json` over procedural `poseGun()` output. */
 export function applyReloadPoseOverlay(id: GunId, action: string, k: number, out: GunPoseOut): void {
   const track = activeStore[id]?.[action];
-  if (!track || track.keys.length === 0) return;
-  const sample = sampleTrack(track, k);
-  if (!sample) return;
+  if (!track || (track.keys.length === 0 && !track.pinned)) return;
+  const sample = track.keys.length > 0 ? sampleTrack(track, k) : null;
+  const pin = track.pinned;
 
-  const gunMoved = !!(sample.gun && (hasVec(sample.gun.pos) || hasVec(sample.gun.rot)));
-  if (sample.gun) {
-    if (sample.gun.pos) {
-      out.pos.x += sample.gun.pos[0];
-      out.pos.y += sample.gun.pos[1];
-      out.pos.z += sample.gun.pos[2];
-    }
-    applyRot(out.q, sample.gun.rot, 0);
-  }
-
-  const rightMoved = !!(sample.right && (hasVec(sample.right.pos) || hasVec(sample.right.rot) || (sample.right.wristTilt ?? 0) !== 0));
-  if (sample.right) {
-    if (sample.right.pos) {
-      out.rightGrip.x += sample.right.pos[0];
-      out.rightGrip.y += sample.right.pos[1];
-      out.rightGrip.z += sample.right.pos[2];
-    }
-    applyRot(out.rightQ, sample.right.rot, sample.right.wristTilt ?? 0);
-    if (sample.right.elbowPole && (sample.right.elbowPole[0] || sample.right.elbowPole[1] || sample.right.elbowPole[2])) {
-      out.elbowPoleR = new Vector3(...sample.right.elbowPole);
-    }
-    if (sample.right.fingerPose) out.rightPose = sample.right.fingerPose;
-  }
-
-  if (sample.left) {
-    if (sample.left.pos) {
-      out.leftGrip.x += sample.left.pos[0];
-      out.leftGrip.y += sample.left.pos[1];
-      out.leftGrip.z += sample.left.pos[2];
-    }
-    applyRot(out.leftQ, sample.left.rot, sample.left.wristTilt ?? 0);
-    if (sample.left.elbowPole && (sample.left.elbowPole[0] || sample.left.elbowPole[1] || sample.left.elbowPole[2])) {
-      out.elbowPoleL = new Vector3(...sample.left.elbowPole);
-    }
-    if (sample.left.fingerPose) out.leftPose = sample.left.fingerPose;
-  }
-
-  const magMoved = !!(sample.mag && (hasVec(sample.mag.pos) || hasVec(sample.mag.rot)));
-  if (sample.mag) {
-    if (sample.mag.pos) {
-      out.magPos.x += sample.mag.pos[0];
-      out.magPos.y += sample.mag.pos[1];
-      out.magPos.z += sample.mag.pos[2];
-    }
-    applyRot(out.magQ, sample.mag.rot, 0);
-  }
+  const gunMoved = applyPartPose(out.pos, out.q, sample?.gun, pin?.gun);
+  const rightMoved = applyHandPose(
+    out.rightGrip,
+    out.rightQ,
+    sample?.right,
+    pin?.right,
+    (v) => {
+      out.elbowPoleR = v;
+    },
+    (fp) => {
+      out.rightPose = fp;
+    },
+  );
+  applyHandPose(
+    out.leftGrip,
+    out.leftQ,
+    sample?.left,
+    pin?.left,
+    (v) => {
+      out.elbowPoleL = v;
+    },
+    (fp) => {
+      out.leftPose = fp;
+    },
+  );
+  const magMoved = applyPartPose(out.magPos, out.magQ, sample?.mag, pin?.mag);
+  if (pin?.mag) out.magShown = true;
 
   if (gunMoved || rightMoved) out.gunIndependent = true;
   if (magMoved || gunMoved) out.magOnGun = false;

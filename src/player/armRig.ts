@@ -166,7 +166,12 @@ export class ArmRig {
     _w.copy(s).addScaledVector(_n, len);
     const along = (a * a - b * b + len * len) / (2 * len);
     const h = Math.sqrt(Math.max(0, a * a - along * along));
-    _p0.copy(this.pole).addScaledVector(_n, -this.pole.dot(_n)).normalize();
+    _p0.copy(this.pole).addScaledVector(_n, -this.pole.dot(_n));
+    if (_p0.lengthSq() < 1e-6) {
+      _p0.set(0, -1, 0).addScaledVector(_n, _n.y);
+      if (_p0.lengthSq() < 1e-6) _p0.set(this.side, 0, 0).addScaledVector(_n, -this.side * _n.x);
+    }
+    _p0.normalize();
     _q0.crossVectors(_n, _p0);
 
     // Swivel: a scan, then finer steps around the best. On a fresh start the whole range; after that
@@ -196,9 +201,25 @@ export class ArmRig {
         }
       }
     }
+    // Escape local minimum if a transient shove (e.g. vault/wall clip) trapped the elbow in an extreme/high pose.
+    if (!this.fresh && bestCost > 0.5) {
+      let gBest = best;
+      let gCost = bestCost;
+      for (let phi = -SWIVEL_MAX; phi <= SWIVEL_MAX + 1e-4; phi += 10 * DEG) {
+        const clamped = clamp(phi, -SWIVEL_MAX, SWIVEL_MAX);
+        const c = this.evaluate(clamped, along, h, prev).cost;
+        if (c < gCost) {
+          gCost = c;
+          gBest = clamped;
+        }
+      }
+      if (gCost < bestCost * 0.75) {
+        best = clamp(prev + clamp(gBest - prev, -SWIVEL_STEP, SWIVEL_STEP), -SWIVEL_MAX, SWIVEL_MAX);
+      }
+    }
     const ev = this.evaluate(best, along, h, prev, true);
     this.swivel = best;
-    this.tau = ev.twist + ev.roll;
+    this.tau = wrapPi(ev.twist + ev.roll);
     this.fresh = false;
     const p = this.pose;
     p.flex = ev.flex;
@@ -241,6 +262,7 @@ export class ArmRig {
     _hy.set(0, 1, 0).applyQuaternion(this.handQ).applyQuaternion(_qs);
     let tau = Math.atan2(-_hy.dot(_x), _hy.dot(_y));
     if (!this.fresh) tau = this.tau + wrapPi(tau - this.tau);
+    if (Math.abs(tau) > Math.PI) tau = wrapPi(tau);
     // Half to the forearm, half to the wrist; past the wrist's range the forearm takes the rest.
     let wristTw = clamp(tau * 0.5, -WRIST_TWIST, WRIST_TWIST);
     let roll = tau - wristTw;

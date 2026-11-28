@@ -435,7 +435,6 @@ const bump = (k: number, center: number, width: number) => {
   const x = clamp(1 - Math.abs(k - center) / width, 0, 1);
   return x * x * (3 - 2 * x);
 };
-const snap = (k: number, atK: number, inW = 0.04, outW = 0.1) => (k < atK ? seg(k, atK - inW, atK) : 1 - seg(k, atK, atK + outW));
 /** Asymmetric mechanical impulse: fast punch-in up to `atK`, damped recovery out to `atK + outW`. */
 const impulse = (k: number, atK: number, inW = 0.035, outW = 0.11) =>
   k < atK ? segOut(k, atK - inW, atK) : 1 - seg(k, atK, atK + outW);
@@ -646,10 +645,7 @@ export function poseGun(id: GunId, inp: GunPoseInput, out: GunPoseOut): void {
     const w = seg(k, 0, 0.3) * (1 - seg(k, 0.45, 1));
     blendKey(d, d.cls.bash, w, at, q);
   } else if (a === 'mode') {
-    const w = Math.sin(Math.PI * k);
-    q.multiply(_q.setFromAxisAngle(_a.set(0, 0, 1), -0.12 * w));
-    q.multiply(_q.setFromAxisAngle(_a.set(1, 0, 0), 0.025 * snap(k, 0.48, 0.12, 0.25)));
-    out.camRoll -= 0.004 * w;
+    out.camRoll -= 0.002 * Math.sin(Math.PI * k);
   }
   // Against a wall: muzzle up, the gun pulled back.
   blendKey(d, d.cls.wall, easeInOutSine(clamp(inp.wall, 0, 1)), at, q);
@@ -700,7 +696,7 @@ export function poseGun(id: GunId, inp: GunPoseInput, out: GunPoseOut): void {
   }
   // The keys: the left hand (what it holds goes with it).
   if (keys) keyLeft(keys, k, at, q, out);
-  const overlayKey = a === 'idle' && inp.ads > 0.5 ? 'aim' : a;
+  const overlayKey = a === 'idle' || a === 'mode' ? (inp.ads > 0.5 ? 'aim' : 'idle') : a;
   applyReloadPoseOverlay(id, overlayKey, k, out);
 }
 

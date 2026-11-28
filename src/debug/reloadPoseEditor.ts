@@ -1,19 +1,23 @@
 import {
+  AmbientLight,
   Box3,
+  Color,
   ConeGeometry,
   CylinderGeometry,
+  DirectionalLight,
   Group,
+  HemisphereLight,
   type Material,
   Mesh,
   MeshBasicMaterial,
   type MeshStandardMaterial,
+  type Quaternion,
   Raycaster,
   Vector2,
   Vector3,
 } from 'three';
 import type { GameContext } from '../GameContext';
 import { HAND_POSES, type HandPose } from '../characters/hands';
-import { tr } from '../core/i18n';
 import type { WorldScene } from '../scenes/WorldScene';
 import {
   cloneHand,
@@ -23,8 +27,11 @@ import {
   type HandOffset,
   loadReloadPoses,
   type PartOffset,
+  type PinnedHand,
+  type PinnedPart,
   type ReloadPoseKey,
   type ReloadPoseStore,
+  sampleTrack,
   saveReloadPosesLocal,
   setReloadPoseStore,
 } from '../player/reloadPoseOverrides';
@@ -60,6 +67,30 @@ const ACTIONS: readonly ActionName[] = [
   'cycle',
   'inspect',
 ];
+
+const ACTION_LABELS: Record<ActionName, string> = {
+  idle: 'Спокойно (idle)',
+  aim: 'Прицел (aim)',
+  reload: 'Такт. перезарядка (reload)',
+  reloadEmpty: 'Полная перезарядка (reloadEmpty)',
+  checkMag: 'Проверка магазина (checkMag)',
+  checkChamber: 'Проверка патронника (checkChamber)',
+  unjam: 'Устранение клина (unjam)',
+  loadStart: 'Начало заряжания (loadStart)',
+  loadOne: 'Заряжание патрона (loadOne)',
+  loadEnd: 'Конец заряжания (loadEnd)',
+  cycle: 'Затвор (cycle)',
+  inspect: 'Осмотр (inspect)',
+};
+
+const TAB_LABELS: Record<TargetKind, string> = {
+  gun: 'Оружие',
+  left: 'Левая рука',
+  right: 'Правая рука',
+  mag: 'Магазин',
+};
+
+const TARGET_KINDS: readonly TargetKind[] = ['gun', 'left', 'right', 'mag'];
 
 const SPEEDS = [0.1, 0.25, 0.5, 1] as const;
 const RAD2DEG = 180 / Math.PI;
@@ -116,6 +147,20 @@ export function installReloadPoseEditor(ctx: GameContext, scene: WorldScene, ope
   const axisMats = [makeAxis('x', 0xe04848), makeAxis('y', 0x48d068), makeAxis('z', 0x4890f0)];
   vm.scene.add(gizmo);
 
+  // Studio lights & backdrop while editing so fingers, mags and dark weapon parts are clearly visible.
+  const studioLights = new Group();
+  studioLights.name = 'reloadPoseEditor:studioLights';
+  studioLights.visible = false;
+  const keyLight = new DirectionalLight(0xfff6e8, 1.8);
+  keyLight.position.set(0.8, 1.4, 1.2);
+  const fillLight = new DirectionalLight(0xc8dcff, 1.1);
+  fillLight.position.set(-1.0, -0.4, 0.9);
+  studioLights.add(new AmbientLight(0xffffff, 1.5), new HemisphereLight(0xf6f8ff, 0x707888, 1.1), keyLight, fillLight);
+  vm.scene.add(studioLights);
+
+  const studioBg = new Color(0x3a404c);
+  let savedSceneBg = vm.scene.background;
+
   const root = document.createElement('div');
   root.style.cssText =
     'position:fixed;top:10px;right:10px;bottom:10px;width:360px;z-index:85;display:none;flex-direction:column;gap:8px;padding:10px 12px;background:rgba(16,18,22,0.93);color:#e6e2d8;border:1px solid #48463e;border-radius:6px;font:12px/1.35 system-ui,sans-serif;overflow-y:auto;user-select:none';
@@ -144,10 +189,10 @@ export function installReloadPoseEditor(ctx: GameContext, scene: WorldScene, ope
   const head = document.createElement('div');
   head.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:6px;border-bottom:1px solid #32343a;padding-bottom:6px';
   const titleEl = document.createElement('strong');
-  titleEl.textContent = tr('Reload Pose Editor (F8)', 'Reload Pose Editor (F8)');
+  titleEl.textContent = 'Редактор поз и перезарядки (F8)';
   const clipBadge = document.createElement('span');
   clipBadge.style.cssText = 'padding:2px 6px;border-radius:3px;font-size:11px;font-weight:600;background:#1e3a28;color:#7ee29a';
-  clipBadge.textContent = 'CLEAR';
+  clipBadge.textContent = 'ЧИСТО';
   head.append(titleEl, clipBadge, makeBtn('×', () => setOpen(false)));
 
   const statusLine = document.createElement('div');
@@ -167,7 +212,7 @@ export function installReloadPoseEditor(ctx: GameContext, scene: WorldScene, ope
   for (const a of ACTIONS) {
     const o = document.createElement('option');
     o.value = a;
-    o.textContent = a;
+    o.textContent = ACTION_LABELS[a];
     actSel.append(o);
   }
 
@@ -181,9 +226,9 @@ export function installReloadPoseEditor(ctx: GameContext, scene: WorldScene, ope
   scrub.style.cssText = 'width:100%';
   const tVal = document.createElement('span');
   tVal.style.cssText = 'font-variant-numeric:tabular-nums;width:36px;text-align:right';
-  const playBtn = makeBtn('Play', () => {
+  const playBtn = makeBtn('Старт', () => {
     playing = !playing;
-    playBtn.textContent = playing ? 'Pause' : 'Play';
+    playBtn.textContent = playing ? 'Пауза' : 'Старт';
   });
   const spdSel = document.createElement('select');
   spdSel.style.cssText = 'background:#1c1e24;color:#eee;border:1px solid #444;padding:3px 5px;border-radius:4px';
@@ -194,36 +239,44 @@ export function installReloadPoseEditor(ctx: GameContext, scene: WorldScene, ope
     if (sp === speed) o.selected = true;
     spdSel.append(o);
   }
-  const camBtn = makeBtn('1st Person', () => {
+  const camBtn = makeBtn('От 1-го лица', () => {
     freeCam = !freeCam;
-    camBtn.textContent = freeCam ? 'Free Orbit' : '1st Person';
+    camBtn.textContent = freeCam ? 'Свободная камера' : 'От 1-го лица';
     if (!freeCam) restoreCamera();
   });
   const keyDots = document.createElement('div');
   keyDots.style.cssText = 'position:relative;height:14px;background:#16181d;border:1px solid #30323a;border-radius:3px';
 
-  // Target + Gizmo mode tabs
+  // Target + Pin + Gizmo mode tabs
   const tabsWrap = document.createElement('div');
   tabsWrap.style.cssText = 'display:grid;grid-template-columns:repeat(4,1fr);gap:4px';
   const tabBtns: Record<TargetKind, HTMLButtonElement> = {
-    gun: makeBtn('Weapon', () => setTarget('gun')),
-    left: makeBtn('Left Hand', () => setTarget('left')),
-    right: makeBtn('Right Hand', () => setTarget('right')),
-    mag: makeBtn('Magazine', () => setTarget('mag')),
+    gun: makeBtn(TAB_LABELS.gun, () => setTarget('gun')),
+    left: makeBtn(TAB_LABELS.left, () => setTarget('left')),
+    right: makeBtn(TAB_LABELS.right, () => setTarget('right')),
+    mag: makeBtn(TAB_LABELS.mag, () => setTarget('mag')),
   };
   tabsWrap.append(tabBtns.gun, tabBtns.left, tabBtns.right, tabBtns.mag);
-  const gModeBtn = makeBtn('Gizmo: Move', () => {
+  const pinRow = document.createElement('div');
+  pinRow.style.cssText = 'display:grid;grid-template-columns:1fr 1fr;gap:4px';
+  const pinPartBtn = makeBtn('Закрепить деталь', () => togglePinPart());
+  const pinAllBtn = makeBtn('Закрепить всё', () => togglePinAll());
+  pinRow.append(pinPartBtn, pinAllBtn);
+  const gModeBtn = makeBtn('Гизмо: Сдвиг', () => {
     gizmoMode = gizmoMode === 'move' ? 'rotate' : 'move';
-    gModeBtn.textContent = gizmoMode === 'move' ? 'Gizmo: Move' : 'Gizmo: Rotate';
+    gModeBtn.textContent = gizmoMode === 'move' ? 'Гизмо: Сдвиг' : 'Гизмо: Поворот';
   });
 
   // Keyframe controls
   const interpSel = document.createElement('select');
   interpSel.style.cssText = 'background:#1c1e24;color:#eee;border:1px solid #444;padding:3px 6px;border-radius:4px';
-  for (const m of ['ease', 'linear'] as const) {
+  for (const [m, lbl] of [
+    ['ease', 'Плавно'],
+    ['linear', 'Линейно'],
+  ] as const) {
     const o = document.createElement('option');
     o.value = m;
-    o.textContent = m;
+    o.textContent = lbl;
     interpSel.append(o);
   }
   const keyRow = document.createElement('div');
@@ -247,13 +300,103 @@ export function installReloadPoseEditor(ctx: GameContext, scene: WorldScene, ope
     return { store, trk };
   };
 
+  const roundV3 = (v: Vector3): [number, number, number] => [
+    Math.round(v.x * 1e5) / 1e5,
+    Math.round(v.y * 1e5) / 1e5,
+    Math.round(v.z * 1e5) / 1e5,
+  ];
+  const roundQ = (q: Quaternion): [number, number, number, number] => [
+    Math.round(q.x * 1e6) / 1e6,
+    Math.round(q.y * 1e6) / 1e6,
+    Math.round(q.z * 1e6) / 1e6,
+    Math.round(q.w * 1e6) / 1e6,
+  ];
+
+  const refreshPinUI = () => {
+    const pinned = getReloadPoseStore()[gunId]?.[action]?.pinned;
+    let allPinned = true;
+    for (const tk of TARGET_KINDS) {
+      const isPinned = !!pinned?.[tk];
+      if (!isPinned) allPinned = false;
+      tabBtns[tk].textContent = `${isPinned ? '🔒 ' : ''}${TAB_LABELS[tk]}`;
+    }
+    const curPinned = !!pinned?.[target];
+    pinPartBtn.textContent = curPinned ? 'Открепить деталь' : 'Закрепить деталь';
+    pinPartBtn.style.background = curPinned ? '#47361c' : '#26282e';
+    pinPartBtn.style.borderColor = curPinned ? '#8c6834' : '#4a4a42';
+    pinAllBtn.textContent = allPinned ? 'Открепить всё' : 'Закрепить всё';
+    pinAllBtn.style.background = allPinned ? '#47361c' : '#26282e';
+    pinAllBtn.style.borderColor = allPinned ? '#8c6834' : '#4a4a42';
+  };
+
   const commitStore = (store: ReloadPoseStore) => {
     setReloadPoseStore(store);
     saveReloadPosesLocal(store);
     rebuildKeyDots();
+    refreshPinUI();
   };
 
-  const getNearestKey = (create = false): { store: ReloadPoseStore; key: ReloadPoseKey | null } => {
+  const capturePin = (tk: TargetKind): PinnedPart | PinnedHand => {
+    const gp = vm.gunPose;
+    if (tk === 'gun') return { basePos: roundV3(gp.pos), baseQ: roundQ(gp.q) };
+    if (tk === 'mag') return { basePos: roundV3(gp.magPos), baseQ: roundQ(gp.magQ) };
+    const isL = tk === 'left';
+    const pos = isL ? gp.leftGrip : gp.rightGrip;
+    const q = isL ? gp.leftQ : gp.rightQ;
+    const pole = isL ? gp.elbowPoleL : gp.elbowPoleR;
+    const fp = isL ? gp.leftPose : gp.rightPose;
+    const hand: PinnedHand = { basePos: roundV3(pos), baseQ: roundQ(q) };
+    if (pole && (pole.x || pole.y || pole.z)) hand.elbowPole = roundV3(pole);
+    if (fp) hand.fingerPose = fp;
+    return hand;
+  };
+
+  const syncLivePreview = () => {
+    const vmAction: GunAction = action === 'aim' ? 'idle' : action;
+    vm.editorPreview = { gunId, action: vmAction, k, ads: action === 'aim' };
+    vm.syncEditorPreview(0);
+  };
+
+  function togglePinPart(): void {
+    syncLivePreview();
+    const { store, trk } = ensureTrack();
+    const pinned = (trk.pinned ??= {});
+    if (pinned[target]) {
+      delete pinned[target];
+      if (Object.keys(pinned).length === 0) delete trk.pinned;
+      commitStore(store);
+      rebuildSliders();
+      statusLine.textContent = `Деталь «${TAB_LABELS[target]}» откреплена.`;
+    } else {
+      (pinned as Record<TargetKind, PinnedPart | PinnedHand>)[target] = capturePin(target);
+      commitStore(store);
+      rebuildSliders();
+      statusLine.textContent = `Деталь «${TAB_LABELS[target]}» закреплена на всю анимацию.`;
+    }
+  }
+
+  function togglePinAll(): void {
+    syncLivePreview();
+    const { store, trk } = ensureTrack();
+    const pinned = trk.pinned;
+    const allPinned = TARGET_KINDS.every((tk) => !!pinned?.[tk]);
+    if (allPinned) {
+      delete trk.pinned;
+      commitStore(store);
+      rebuildSliders();
+      statusLine.textContent = 'Закрепление снято со всех деталей.';
+    } else {
+      const next = (trk.pinned ??= {});
+      for (const tk of TARGET_KINDS) {
+        if (!next[tk]) (next as Record<TargetKind, PinnedPart | PinnedHand>)[tk] = capturePin(tk);
+      }
+      commitStore(store);
+      rebuildSliders();
+      statusLine.textContent = 'Все детали закреплены на всю анимацию (0..1).';
+    }
+  }
+
+  const getNearestKey = (create = false): { store: ReloadPoseStore; key: ReloadPoseKey | null; created: boolean } => {
     const { store, trk } = ensureTrack();
     let best: ReloadPoseKey | null = null;
     let bestD = 0.025;
@@ -264,37 +407,77 @@ export function installReloadPoseEditor(ctx: GameContext, scene: WorldScene, ope
         best = ke;
       }
     }
+    let created = false;
     if (!best && create) {
       best = { t: Math.round(k * 1000) / 1000 };
       trk.keys.push(best);
       trk.keys.sort((a, b) => a.t - b.t);
+      created = true;
     }
-    return { store, key: best };
+    return { store, key: best, created };
   };
 
   const readActiveOffset = (): HandOffset => {
     const trk = getReloadPoseStore()[gunId]?.[action];
-    if (!trk || trk.keys.length === 0) return {};
-    const sorted = [...trk.keys].sort((a, b) => a.t - b.t);
-    let near = sorted[0];
-    let best = Math.abs(near.t - k);
-    for (const ke of sorted) {
-      const d = Math.abs(ke.t - k);
-      if (d < best) {
-        best = d;
-        near = ke;
-      }
-    }
-    return (near[target] as HandOffset | undefined) ?? {};
+    if (!trk) return {};
+    const pinOff = trk.pinned?.[target] as HandOffset | undefined;
+    if (pinOff) return pinOff;
+    return (sampleTrack(trk, k)?.[target] as HandOffset | undefined) ?? {};
   };
 
-  const writeActiveOffset = (mut: (o: HandOffset) => void) => {
-    const { store, key } = getNearestKey(true);
+  const sliderBindings: { read: (o: HandOffset) => number; scale: number; rng: HTMLInputElement; num: HTMLInputElement }[] = [];
+
+  const syncSliderValues = () => {
+    const off = readActiveOffset();
+    for (const b of sliderBindings) {
+      const v = b.read(off);
+      b.rng.value = String(v);
+      b.num.value = (v * b.scale).toFixed(b.scale === 1 ? 3 : 1);
+    }
+  };
+
+  const seedTargetOffset = (trkBefore: ReturnType<typeof ensureTrack>['trk'] | undefined, key: ReloadPoseKey, tk: TargetKind): HandOffset => {
+    const existing = key[tk] as HandOffset | undefined;
+    if (existing) return existing;
+    const sampled = trkBefore ? (sampleTrack(trkBefore, k)?.[tk] as HandOffset | undefined) : undefined;
+    const seeded =
+      tk === 'left' || tk === 'right'
+        ? (cloneHand(sampled) ?? {})
+        : ((clonePart(sampled) as HandOffset | undefined) ?? {});
+    (key as Record<TargetKind, HandOffset | undefined>)[tk] = seeded;
+    return seeded;
+  };
+
+  const writeActiveOffset = (mut: (o: HandOffset) => void, liveOnly = false) => {
+    const curTrk = getReloadPoseStore()[gunId]?.[action];
+    const curPin = curTrk?.pinned?.[target];
+    if (curPin) {
+      const { store, trk } = ensureTrack();
+      const pinObj = trk.pinned?.[target] as HandOffset | undefined;
+      if (pinObj) {
+        mut(pinObj);
+        if (liveOnly) {
+          setReloadPoseStore(store);
+          syncSliderValues();
+        } else {
+          commitStore(store);
+          rebuildSliders();
+        }
+        return;
+      }
+    }
+    const { store, key, created } = getNearestKey(true);
     if (!key) return;
-    const obj = ((key[target] as HandOffset | undefined) ??= {});
+    const obj = seedTargetOffset(curTrk, key, target);
     mut(obj);
-    commitStore(store);
-    rebuildSliders();
+    if (liveOnly) {
+      setReloadPoseStore(store);
+      if (created) rebuildKeyDots();
+      syncSliderValues();
+    } else {
+      commitStore(store);
+      rebuildSliders();
+    }
   };
 
   const makeAxisSlider = (
@@ -302,10 +485,11 @@ export function installReloadPoseEditor(ctx: GameContext, scene: WorldScene, ope
     min: number,
     max: number,
     step: number,
-    val: number,
+    read: (o: HandOffset) => number,
     scaleShown: number,
-    onChange: (v: number) => void,
+    onChange: (v: number, liveOnly: boolean) => void,
   ) => {
+    const val = read(readActiveOffset());
     const row = document.createElement('div');
     row.style.cssText = 'display:grid;grid-template-columns:72px 1fr 56px;align-items:center;gap:6px';
     const sp = document.createElement('span');
@@ -324,54 +508,86 @@ export function installReloadPoseEditor(ctx: GameContext, scene: WorldScene, ope
     rng.addEventListener('input', () => {
       const nv = Number(rng.value);
       num.value = (nv * scaleShown).toFixed(scaleShown === 1 ? 3 : 1);
-      onChange(nv);
+      onChange(nv, true);
+    });
+    rng.addEventListener('change', () => {
+      saveReloadPosesLocal(getReloadPoseStore());
+      rebuildKeyDots();
+      refreshPinUI();
     });
     num.addEventListener('change', () => {
       const nv = Math.max(min, Math.min(max, Number(num.value) / scaleShown));
       rng.value = String(nv);
-      onChange(nv);
+      onChange(nv, false);
     });
+    sliderBindings.push({ read, scale: scaleShown, rng, num });
     row.append(sp, rng, num);
     slidersWrap.append(row);
   };
 
   const rebuildSliders = () => {
     slidersWrap.innerHTML = '';
+    sliderBindings.length = 0;
     const off = readActiveOffset();
-    const pos = off.pos ?? [0, 0, 0];
-    const rot = off.rot ?? [0, 0, 0];
     for (let a = 0; a < 3; a++) {
       const axis = ['X', 'Y', 'Z'][a];
-      makeAxisSlider(`Pos ${axis} (m)`, -0.5, 0.5, 0.002, pos[a], 1, (v) =>
-        writeActiveOffset((o) => {
-          const p = (o.pos ??= [0, 0, 0]);
-          p[a] = v;
-        }),
+      makeAxisSlider(
+        `Поз. ${axis} (м)`,
+        -0.5,
+        0.5,
+        0.002,
+        (o) => o.pos?.[a] ?? 0,
+        1,
+        (v, liveOnly) =>
+          writeActiveOffset((o) => {
+            const p = (o.pos ??= [0, 0, 0]);
+            p[a] = v;
+          }, liveOnly),
       );
     }
     for (let a = 0; a < 3; a++) {
       const axis = ['X', 'Y', 'Z'][a];
-      makeAxisSlider(`Rot ${axis} (°)`, -Math.PI, Math.PI, DEG2RAD, rot[a], RAD2DEG, (v) =>
-        writeActiveOffset((o) => {
-          const r = (o.rot ??= [0, 0, 0]);
-          r[a] = v;
-        }),
+      makeAxisSlider(
+        `Пов. ${axis} (°)`,
+        -Math.PI,
+        Math.PI,
+        DEG2RAD,
+        (o) => o.rot?.[a] ?? 0,
+        RAD2DEG,
+        (v, liveOnly) =>
+          writeActiveOffset((o) => {
+            const r = (o.rot ??= [0, 0, 0]);
+            r[a] = v;
+          }, liveOnly),
       );
     }
     if (target === 'left' || target === 'right') {
-      makeAxisSlider('Wrist (°)', -Math.PI * 0.5, Math.PI * 0.5, DEG2RAD, off.wristTilt ?? 0, RAD2DEG, (v) =>
-        writeActiveOffset((o) => {
-          o.wristTilt = v;
-        }),
+      makeAxisSlider(
+        'Кисть (°)',
+        -Math.PI * 0.5,
+        Math.PI * 0.5,
+        DEG2RAD,
+        (o) => o.wristTilt ?? 0,
+        RAD2DEG,
+        (v, liveOnly) =>
+          writeActiveOffset((o) => {
+            o.wristTilt = v;
+          }, liveOnly),
       );
-      const pole = off.elbowPole ?? [0, 0, 0];
       for (let a = 0; a < 3; a++) {
         const axis = ['X', 'Y', 'Z'][a];
-        makeAxisSlider(`Pole ${axis}`, -1, 1, 0.02, pole[a], 1, (v) =>
-          writeActiveOffset((o) => {
-            const ep = (o.elbowPole ??= [0, 0, 0]);
-            ep[a] = v;
-          }),
+        makeAxisSlider(
+          `Локоть ${axis}`,
+          -1,
+          1,
+          0.02,
+          (o) => o.elbowPole?.[a] ?? 0,
+          1,
+          (v, liveOnly) =>
+            writeActiveOffset((o) => {
+              const ep = (o.elbowPole ??= [0, 0, 0]);
+              ep[a] = v;
+            }, liveOnly),
         );
       }
       const fpSel = document.createElement('select');
@@ -379,7 +595,7 @@ export function installReloadPoseEditor(ctx: GameContext, scene: WorldScene, ope
       for (const fp of ['', ...HAND_POSES] as const) {
         const o = document.createElement('option');
         o.value = fp;
-        o.textContent = fp || '(Auto finger pose)';
+        o.textContent = fp || '(Авто поза пальцев)';
         if ((off.fingerPose ?? '') === fp) o.selected = true;
         fpSel.append(o);
       }
@@ -388,7 +604,7 @@ export function installReloadPoseEditor(ctx: GameContext, scene: WorldScene, ope
           o.fingerPose = fpSel.value as HandPose | '';
         }),
       );
-      slidersWrap.append(qRow('Fingers', fpSel));
+      slidersWrap.append(qRow('Пальцы', fpSel));
     }
   };
 
@@ -398,14 +614,20 @@ export function installReloadPoseEditor(ctx: GameContext, scene: WorldScene, ope
     if (!trk) return;
     interpSel.value = trk.interp;
     for (const ke of trk.keys) {
+      const hasTarget = ke[target] !== undefined;
+      const nearNow = Math.abs(ke.t - k) < 0.025;
       const dot = document.createElement('button');
       dot.type = 'button';
-      dot.title = `Key @ t=${ke.t.toFixed(3)}`;
-      dot.style.cssText = `position:absolute;top:2px;width:8px;height:8px;transform:translateX(-4px) rotate(45deg);border:1px solid #fff;background:${Math.abs(ke.t - k) < 0.025 ? '#f5b041' : '#58a6ff'};cursor:pointer;padding:0`;
+      dot.title = hasTarget ? `Ключ (${TAB_LABELS[target]}) @ t=${ke.t.toFixed(3)}` : `Ключ (другая деталь) @ t=${ke.t.toFixed(3)}`;
+      const bg = hasTarget ? (nearNow ? '#f5b041' : '#58a6ff') : '#4b5263';
+      const sz = hasTarget ? 8 : 6;
+      const top = hasTarget ? 2 : 3;
+      dot.style.cssText = `position:absolute;top:${top}px;width:${sz}px;height:${sz}px;transform:translateX(-${sz / 2}px) rotate(45deg);border:1px solid ${hasTarget ? '#fff' : '#8b93a6'};background:${bg};opacity:${hasTarget ? 1 : 0.55};z-index:${hasTarget ? 2 : 1};cursor:pointer;padding:0`;
       dot.style.left = `${ke.t * 100}%`;
       dot.addEventListener('click', () => {
         k = ke.t;
         scrub.value = String(k);
+        vm.rig.reset();
         rebuildSliders();
         rebuildKeyDots();
       });
@@ -420,26 +642,38 @@ export function installReloadPoseEditor(ctx: GameContext, scene: WorldScene, ope
       el.style.borderColor = kBtn === t ? '#7098d8' : '#4a4a42';
     }
     rebuildSliders();
+    rebuildKeyDots();
+    refreshPinUI();
   };
 
   keyRow.append(
-    makeBtn('+ Key', () => {
-      const { store } = getNearestKey(true);
+    makeBtn('+ Ключ', () => {
+      const curTrk = getReloadPoseStore()[gunId]?.[action];
+      const { store, key } = getNearestKey(true);
+      if (key) seedTargetOffset(curTrk, key, target);
       commitStore(store);
       rebuildSliders();
-      statusLine.textContent = `Key set at t=${k.toFixed(3)}`;
+      statusLine.textContent = `Ключ сохранён @ t=${k.toFixed(3)}`;
     }, true),
-    makeBtn('Del Key', () => {
+    makeBtn('Обнулить деталь', () => {
+      writeActiveOffset((o) => {
+        o.pos = [0, 0, 0];
+        o.rot = [0, 0, 0];
+        if (target === 'left' || target === 'right') o.wristTilt = 0;
+      });
+      statusLine.textContent = `Деталь «${TAB_LABELS[target]}» обнулена @ t=${k.toFixed(3)}`;
+    }),
+    makeBtn('Удалить ключ', () => {
       const { store, trk } = ensureTrack();
       const idx = trk.keys.findIndex((ke) => Math.abs(ke.t - k) < 0.025);
       if (idx >= 0) {
         trk.keys.splice(idx, 1);
         commitStore(store);
         rebuildSliders();
-        statusLine.textContent = 'Deleted nearest key.';
+        statusLine.textContent = 'Ближайший ключ удалён.';
       }
     }),
-    makeBtn('Copy', () => {
+    makeBtn('Копировать', () => {
       const { key } = getNearestKey(false);
       if (!key) return;
       clipboard = {
@@ -448,9 +682,9 @@ export function installReloadPoseEditor(ctx: GameContext, scene: WorldScene, ope
         right: cloneHand(key.right),
         mag: clonePart(key.mag),
       };
-      statusLine.textContent = `Copied key @ t=${key.t.toFixed(3)}`;
+      statusLine.textContent = `Ключ скопирован @ t=${key.t.toFixed(3)}`;
     }),
-    makeBtn('Paste', () => {
+    makeBtn('Вставить', () => {
       if (!clipboard) return;
       const { store, key } = getNearestKey(true);
       if (!key) return;
@@ -460,7 +694,7 @@ export function installReloadPoseEditor(ctx: GameContext, scene: WorldScene, ope
       key.mag = clonePart(clipboard.mag);
       commitStore(store);
       rebuildSliders();
-      statusLine.textContent = `Pasted key @ t=${k.toFixed(3)}`;
+      statusLine.textContent = `Ключ вставлен @ t=${k.toFixed(3)}`;
     }),
     interpSel,
     gModeBtn,
@@ -473,42 +707,43 @@ export function installReloadPoseEditor(ctx: GameContext, scene: WorldScene, ope
   });
 
   ioRow.append(
-    makeBtn('Save JSON', async () => {
+    makeBtn('Сохранить JSON', async () => {
       const store = getReloadPoseStore();
       saveReloadPosesLocal(store);
       try {
         const res = await fetch('/__reloadposes', { method: 'POST', body: JSON.stringify(store, null, 2) });
-        statusLine.textContent = res.ok ? 'Saved public/data/reloadPoses.json' : `Saved locally (HTTP ${res.status})`;
+        statusLine.textContent = res.ok ? 'Сохранено в public/data/reloadPoses.json' : `Сохранено локально (HTTP ${res.status})`;
       } catch {
-        statusLine.textContent = 'Saved in localStorage (dev endpoint unavailable).';
+        statusLine.textContent = 'Сохранено в localStorage (dev-сервер недоступен).';
       }
     }, true),
-    makeBtn('Reload', async () => {
+    makeBtn('Перезагрузить', async () => {
       await loadReloadPoses(true);
       rebuildKeyDots();
       rebuildSliders();
-      statusLine.textContent = 'Reloaded poses.';
+      refreshPinUI();
+      statusLine.textContent = 'Позы перезагружены.';
     }),
-    makeBtn('Reset Key', () => {
+    makeBtn('Сброс ключа', () => {
       const { store, trk } = ensureTrack();
       const idx = trk.keys.findIndex((ke) => Math.abs(ke.t - k) < 0.025);
       if (idx >= 0) trk.keys.splice(idx, 1);
       commitStore(store);
       rebuildSliders();
     }),
-    makeBtn('Reset Action', () => {
+    makeBtn('Сброс действия', () => {
       const store = cloneStore(getReloadPoseStore());
       if (store[gunId]) delete store[gunId]![action];
       commitStore(store);
       rebuildSliders();
     }),
-    makeBtn('Reset Gun', () => {
+    makeBtn('Сброс оружия', () => {
       const store = cloneStore(getReloadPoseStore());
       delete store[gunId];
       commitStore(store);
       rebuildSliders();
     }),
-    makeBtn('Export', () => {
+    makeBtn('Экспорт', () => {
       const blob = new Blob([JSON.stringify(getReloadPoseStore(), null, 2) + '\n'], { type: 'application/json' });
       const a = document.createElement('a');
       a.href = URL.createObjectURL(blob);
@@ -516,7 +751,7 @@ export function installReloadPoseEditor(ctx: GameContext, scene: WorldScene, ope
       a.click();
       URL.revokeObjectURL(a.href);
     }),
-    makeBtn('Import', () => importInput.click()),
+    makeBtn('Импорт', () => importInput.click()),
   );
 
   importInput.addEventListener('change', async () => {
@@ -526,9 +761,9 @@ export function installReloadPoseEditor(ctx: GameContext, scene: WorldScene, ope
       const parsed = JSON.parse(await f.text()) as ReloadPoseStore;
       commitStore(parsed);
       rebuildSliders();
-      statusLine.textContent = `Imported ${f.name}`;
+      statusLine.textContent = `Импортировано: ${f.name}`;
     } catch (e) {
-      statusLine.textContent = `Invalid JSON: ${String(e)}`;
+      statusLine.textContent = `Ошибка JSON: ${String(e)}`;
     }
     importInput.value = '';
   });
@@ -539,9 +774,10 @@ export function installReloadPoseEditor(ctx: GameContext, scene: WorldScene, ope
 
   root.append(
     head,
-    qRow('Weapon', gunSel),
-    qRow('Action', actSel),
+    qRow('Оружие', gunSel),
+    qRow('Действие', actSel),
     tabsWrap,
+    pinRow,
     tlRow,
     scrub,
     keyDots,
@@ -555,18 +791,23 @@ export function installReloadPoseEditor(ctx: GameContext, scene: WorldScene, ope
   gunSel.addEventListener('change', () => {
     gunId = gunSel.value as GunId;
     vm.forceGunImmediate(gunId);
+    vm.rig.reset();
     rebuildKeyDots();
     rebuildSliders();
+    refreshPinUI();
   });
   actSel.addEventListener('change', () => {
     action = actSel.value as ActionName;
+    vm.rig.reset();
     rebuildKeyDots();
     rebuildSliders();
+    refreshPinUI();
   });
   scrub.addEventListener('input', () => {
     k = Number(scrub.value);
     playing = false;
-    playBtn.textContent = 'Play';
+    playBtn.textContent = 'Старт';
+    vm.rig.reset();
     rebuildSliders();
     rebuildKeyDots();
   });
@@ -604,13 +845,13 @@ export function installReloadPoseEditor(ctx: GameContext, scene: WorldScene, ope
       mat.emissiveIntensity = 0.85;
       clipBadge.style.background = '#5a1616';
       clipBadge.style.color = '#ff8888';
-      clipBadge.textContent = `CLIP: ${clippingReasons.join(', ')}`;
+      clipBadge.textContent = `ПЕРЕСЕЧ.: ${clippingReasons.join(', ')}`;
     } else {
       mat.emissive.setHex(prevArmsEmissive);
       mat.emissiveIntensity = 1;
       clipBadge.style.background = '#1e3a28';
       clipBadge.style.color = '#7ee29a';
-      clipBadge.textContent = 'CLEAR';
+      clipBadge.textContent = 'ЧИСТО';
     }
   };
 
@@ -625,12 +866,12 @@ export function installReloadPoseEditor(ctx: GameContext, scene: WorldScene, ope
     const L = vm.rig.left.pose;
     const R = vm.rig.right.pose;
     tmpMid.lerpVectors(L.elbow, vm.gunPose.leftGrip, 0.5);
-    if (!gunBox.isEmpty() && (gunBox.containsPoint(tmpMid) || gunBox.containsPoint(L.elbow))) reasons.push('L-arm/gun');
+    if (!gunBox.isEmpty() && (gunBox.containsPoint(tmpMid) || gunBox.containsPoint(L.elbow))) reasons.push('Л-рука/оружие');
     tmpMid.lerpVectors(R.elbow, vm.gunPose.rightGrip, 0.5);
-    if (!gunBox.isEmpty() && (gunBox.containsPoint(tmpMid) || gunBox.containsPoint(R.elbow))) reasons.push('R-arm/gun');
+    if (!gunBox.isEmpty() && (gunBox.containsPoint(tmpMid) || gunBox.containsPoint(R.elbow))) reasons.push('П-рука/оружие');
     const inTorso = (pt: Vector3) => Math.abs(pt.x) < 0.13 && pt.y < -0.14 && pt.z > -0.06;
-    if (inTorso(vm.gunPose.leftGrip) || inTorso(L.elbow)) reasons.push('L-body');
-    if (inTorso(vm.gunPose.rightGrip) || inTorso(R.elbow)) reasons.push('R-body');
+    if (inTorso(vm.gunPose.leftGrip) || inTorso(L.elbow)) reasons.push('Л-тело');
+    if (inTorso(vm.gunPose.rightGrip) || inTorso(R.elbow)) reasons.push('П-тело');
     return reasons;
   };
 
@@ -639,7 +880,9 @@ export function installReloadPoseEditor(ctx: GameContext, scene: WorldScene, ope
     const dt = lastNow ? Math.min(0.05, (now - lastNow) / 1000) : 0;
     lastNow = now;
     if (playing && dt > 0) {
-      k = (k + dt * speed) % 1;
+      const nextK = k + dt * speed;
+      if (nextK >= 1) vm.rig.reset();
+      k = nextK % 1;
       scrub.value = k.toFixed(3);
     }
     tVal.textContent = k.toFixed(2);
@@ -667,7 +910,12 @@ export function installReloadPoseEditor(ctx: GameContext, scene: WorldScene, ope
     gizmo.position.copy(anchor);
     gizmo.visible = true;
     applyClipHighlight(checkClipping());
-    ctx.renderer.gl.render(vm.scene, vm.camera);
+    const gl = ctx.renderer.gl;
+    gl.setRenderTarget(null);
+    const prevClear = gl.autoClear;
+    gl.autoClear = true;
+    gl.render(vm.scene, vm.camera);
+    gl.autoClear = prevClear;
     rafId = requestAnimationFrame(tick);
   };
 
@@ -710,11 +958,16 @@ export function installReloadPoseEditor(ctx: GameContext, scene: WorldScene, ope
           const r = (o.rot ??= [0, 0, 0]);
           r[idx] = Math.max(-Math.PI, Math.min(Math.PI, r[idx] + delta));
         }
-      });
+      }, true);
     }
   });
 
   window.addEventListener('pointerup', () => {
+    if (dragKind === 'gizmo') {
+      saveReloadPosesLocal(getReloadPoseStore());
+      rebuildKeyDots();
+      rebuildSliders();
+    }
     dragKind = null;
     dragAxis = null;
   });
@@ -737,12 +990,16 @@ export function installReloadPoseEditor(ctx: GameContext, scene: WorldScene, ope
       savedCamPos.copy(vm.camera.position);
       savedCamQuat.copy(vm.camera.quaternion);
       savedFov = vm.camera.fov;
+      savedSceneBg = vm.scene.background;
+      vm.scene.background = studioBg;
+      studioLights.visible = true;
       ctx.loop.pause('menu');
       ctx.events.emit('ui:modal', { open: true });
       if (document.pointerLockElement) document.exitPointerLock();
       gunId = (vm.gun ?? 'rifle_ak') as GunId;
       gunSel.value = gunId;
       actSel.value = action;
+      vm.rig.reset();
       setTarget(target);
       rebuildKeyDots();
       lastNow = 0;
@@ -750,6 +1007,8 @@ export function installReloadPoseEditor(ctx: GameContext, scene: WorldScene, ope
     } else {
       cancelAnimationFrame(rafId);
       gizmo.visible = false;
+      studioLights.visible = false;
+      vm.scene.background = savedSceneBg;
       vm.editorPreview = null;
       applyClipHighlight([]);
       restoreCamera();

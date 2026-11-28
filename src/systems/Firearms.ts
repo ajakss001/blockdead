@@ -119,6 +119,8 @@ export interface GunHudState {
   /** Seconds left for chamber-check popup readout & its captured status. */
   chamberCheckLeft?: number;
   chamberCheckStatus?: 'loaded' | 'empty' | 'jammed' | null;
+  /** Seconds left for fire-mode indicator toast after switching fire mode. */
+  modeSwitchLeft?: number;
   /** Crosshair spread now (deg), the kind of crosshair. */
   spread: number;
   crosshair: 'cross' | 'circle' | 'none';
@@ -201,6 +203,8 @@ export class Firearms {
   chamberCheckT = 0;
   private chamberCheckCooldown = 0;
   private chamberCheckStatus: 'loaded' | 'empty' | 'jammed' | null = null;
+  /** Seconds left for fire-mode toast after toggling fire mode. */
+  private modeSwitchT = 0;
   /** The noise of the last shot (the HUD's wave), m, and how long ago. */
   lastNoise = 0;
   /** A hit to show: 'body' | 'head', fresh. */
@@ -302,6 +306,7 @@ export class Firearms {
     this.magCheckCooldown = Math.max(0, this.magCheckCooldown - dt);
     this.chamberCheckT = Math.max(0, this.chamberCheckT - dt);
     this.chamberCheckCooldown = Math.max(0, this.chamberCheckCooldown - dt);
+    this.modeSwitchT = Math.max(0, this.modeSwitchT - dt);
     this.hitMarkT += dt;
     for (let i = this.pendingCasings.length - 1; i >= 0; i--) {
       this.pendingCasings[i].t -= dt;
@@ -328,6 +333,7 @@ export class Firearms {
         this.magCheckT = 0;
         this.chamberCheckT = 0;
         this.chamberCheckStatus = null;
+        this.modeSwitchT = 0;
         sfx.gunMech('draw');
       } else this.state = null;
     }
@@ -556,6 +562,7 @@ export class Firearms {
       magCheckLeft: Math.max(0, this.magCheckT),
       chamberCheckLeft: Math.max(0, this.chamberCheckT),
       chamberCheckStatus: this.chamberCheckStatus,
+      modeSwitchLeft: Math.max(0, this.modeSwitchT),
       spread: this.spread(id),
       crosshair: g.cls === 'launcher' ? 'none' : g.pellets ? 'circle' : 'cross',
     };
@@ -699,7 +706,8 @@ export class Firearms {
         mech('rocket');
         break;
       case 'mode':
-        mech('mode');
+        mech('dry');
+        this.modeSwitchT = 1.8;
         break;
       case 'unjammed':
         this.ejectCase(id);

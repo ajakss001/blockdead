@@ -3241,6 +3241,14 @@ body.in-vehicle .prompt {
   justify-content: center;
   color: rgba(244, 240, 234, 0.88);
 }
+.gunhud__magcheck-icon-img {
+  width: 28px;
+  height: 28px;
+  object-fit: contain;
+  display: block;
+  flex-shrink: 0;
+  filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.95));
+}
 .gunhud__magcheck-status {
   font: 600 13px/1.2 system-ui, 'Segoe UI', sans-serif;
   letter-spacing: 0.02em;
@@ -3248,10 +3256,25 @@ body.in-vehicle .prompt {
   white-space: nowrap;
 }
 .gunhud__magcheck-mode {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   font: 600 10px/1.1 ui-monospace, Consolas, monospace;
   letter-spacing: 0.1em;
-  color: rgba(226, 222, 216, 0.78);
+  color: rgba(226, 222, 216, 0.88);
   text-shadow: 0 1px 3px rgba(0, 0, 0, 0.92);
+}
+.gunhud__magcheck-mode-img {
+  width: 18px;
+  height: 18px;
+  object-fit: contain;
+  display: block;
+  flex-shrink: 0;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.95));
+}
+.gunhud__magcheck-row[hidden],
+.gunhud__magcheck-mode[hidden] {
+  display: none;
 }
 
 /* Compact touch mag-check button (touch screens only, while holding a weapon) */

@@ -1,6 +1,7 @@
 import './domStub';
-import { Scene, Vector3 } from 'three';
+import { Quaternion, Scene, Vector3 } from 'three';
 import { PARTS, Ragdolls, type Ragdoll, type StaticBox } from '../physics/ragdoll';
+import { ArmRig, POLE_L, SHOULDER_L } from '../player/armRig';
 import { type GunPoseInput, newGunPoseOut, poseGun } from '../player/gunPose';
 import { cloneStore, getReloadPoseStore, loadReloadPoses, setReloadPoseStore, type ReloadPoseStore } from '../player/reloadPoseOverrides';
 import { ZombieModels } from '../render/ZombieModels';
@@ -227,7 +228,122 @@ export async function main(): Promise<number> {
       assert(o.rightGrip.distanceTo(baseA.rightGrip) < 1e-6 && o.rightQ.angleTo(baseA.rightQ) < 1e-6, 'mag override must not move/rotate right hand');
     });
 
-    console.log('ok   Block 6: ReloadPoseStore empty identity, additive keyframe overlay & per-part independence verified');
+    // Whole-animation pinning: pinned parts stay completely fixed across t=0..1 even with keys=[].
+    const pinnedStore: ReloadPoseStore = {
+      rifle_ak: {
+        reloadEmpty: {
+          interp: 'ease',
+          keys: [],
+          pinned: {
+            gun: { basePos: [0.12, -0.18, -0.35], baseQ: [0, 0, 0, 1], pos: [0.01, 0.02, -0.01], rot: [0.1, -0.2, 0.05] },
+            left: { basePos: [-0.08, -0.22, -0.4], baseQ: [0, 0, 0, 1], pos: [0.02, 0, 0.01], fingerPose: 'mag_pinch' },
+            right: { basePos: [0.1, -0.2, -0.3], baseQ: [0, 0, 0, 1], rot: [0, 0.15, 0], fingerPose: 'grip_trigger' },
+            mag: { basePos: [-0.05, -0.25, -0.42], baseQ: [0, 0, 0, 1], pos: [0.015, 0.01, 0], rot: [0.2, 0, 0] },
+          },
+        },
+      },
+    };
+    const pinnedRoundTrip = JSON.parse(JSON.stringify(pinnedStore)) as ReloadPoseStore;
+    assert(!!pinnedRoundTrip.rifle_ak?.reloadEmpty?.pinned?.gun, 'JSON round-trip must preserve pinned track data');
+    setReloadPoseStore(pinnedRoundTrip);
+
+    const sampleTimes = [0, 0.77, 1.1, 2.09];
+    const refPin = newGunPoseOut();
+    poseGun('rifle_ak', { ...poseIn, t: sampleTimes[0] }, refPin);
+    assert(refPin.gunIndependent && !refPin.magOnGun && refPin.magShown, 'Pinned track must detach gun/mag and keep pinned mag visible');
+    for (const st of sampleTimes.slice(1)) {
+      const cur = newGunPoseOut();
+      poseGun('rifle_ak', { ...poseIn, t: st }, cur);
+      assert(cur.pos.distanceTo(refPin.pos) < 1e-6 && cur.q.angleTo(refPin.q) < 1e-6, `Pinned gun moved at t=${st}`);
+      assert(cur.leftGrip.distanceTo(refPin.leftGrip) < 1e-6 && cur.leftQ.angleTo(refPin.leftQ) < 1e-6, `Pinned left hand moved at t=${st}`);
+      assert(cur.rightGrip.distanceTo(refPin.rightGrip) < 1e-6 && cur.rightQ.angleTo(refPin.rightQ) < 1e-6, `Pinned right hand moved at t=${st}`);
+      assert(cur.magPos.distanceTo(refPin.magPos) < 1e-6 && cur.magQ.angleTo(refPin.magQ) < 1e-6, `Pinned mag moved at t=${st}`);
+      assert(cur.magShown && cur.gunIndependent && !cur.magOnGun, `Pinned flags changed at t=${st}`);
+    }
+
+    // Shortest-arc keyframe slerp: 170° -> -170° must interpolate the 20° short way across ±180°, never 340°.
+    const deg170 = (170 * Math.PI) / 180;
+    setReloadPoseStore({
+      rifle_ak: {
+        idle: {
+          interp: 'linear',
+          keys: [
+            { t: 0, left: { rot: [0, deg170, 0] } },
+            { t: 1, left: { rot: [0, -deg170, 0] } },
+          ],
+        },
+      },
+    });
+    const slerpIn: GunPoseInput = { ...poseIn, action: 'idle', duration: 1, t: 0 };
+    const slerp0 = newGunPoseOut();
+    const slerpMid = newGunPoseOut();
+    const slerp1 = newGunPoseOut();
+    poseGun('rifle_ak', { ...slerpIn, t: 0 }, slerp0);
+    poseGun('rifle_ak', { ...slerpIn, t: 0.5 }, slerpMid);
+    poseGun('rifle_ak', { ...slerpIn, t: 1 }, slerp1);
+    assert(
+      slerpMid.leftQ.angleTo(slerp0.leftQ) < 0.25 && slerpMid.leftQ.angleTo(slerp1.leftQ) < 0.25,
+      `Expected shortest-arc slerp midpoint (<0.25 rad), got d0=${slerpMid.leftQ.angleTo(slerp0.leftQ).toFixed(3)}, d1=${slerpMid.leftQ.angleTo(slerp1.leftQ).toFixed(3)}`,
+    );
+
+    // No ArmRig twist windup across a full 360° hand rotation.
+    const testRig = new ArmRig(-1, SHOULDER_L, POLE_L);
+    const baseGrip = baseA.leftGrip.clone();
+    const spinAxis = new Vector3(0, 0, 1);
+    const spinQ = new Quaternion();
+    const stepQ = new Quaternion();
+    const startPose = testRig.solve(slerp0.leftQ, baseGrip);
+    const startTwist = startPose.roll + startPose.twist;
+    for (let i = 1; i <= 12; i++) {
+      const ang = (i * 2 * Math.PI) / 12;
+      stepQ.setFromAxisAngle(spinAxis, ang);
+      spinQ.copy(slerp0.leftQ).multiply(stepQ);
+      const p = testRig.solve(spinQ, baseGrip);
+      const totalTwist = p.roll + p.twist;
+      assert(Math.abs(totalTwist) <= Math.PI + 1e-4, `ArmRig twist exceeded ±π at step ${i}: ${totalTwist.toFixed(3)}`);
+      if (i === 12) {
+        assert(Math.abs(totalTwist - startTwist) < 0.1, `ArmRig wound up after 360° turn: start=${startTwist.toFixed(3)}, end=${totalTwist.toFixed(3)}`);
+      }
+    }
+
+    // Vault/wall-shove elbow flip recovery: returning from extreme behind-shoulder grip restores nominal swivel.
+    setReloadPoseStore({});
+    const idleAk = newGunPoseOut();
+    poseGun('rifle_ak', slerpIn, idleAk);
+    const freshRig = new ArmRig(-1, SHOULDER_L, POLE_L);
+    const freshPose = freshRig.solve(idleAk.leftQ, idleAk.leftGrip);
+
+    const shovedRig = new ArmRig(-1, SHOULDER_L, POLE_L);
+    shovedRig.solve(idleAk.leftQ, idleAk.leftGrip);
+    const extremeGrip = new Vector3(-0.08, -0.15, -0.02);
+    const extremeQ = idleAk.leftQ.clone().multiply(new Quaternion().setFromAxisAngle(new Vector3(1, 0, 0), Math.PI * 0.85));
+    for (let i = 0; i < 10; i++) shovedRig.solve(extremeQ, extremeGrip);
+    let recPose = freshPose;
+    for (let i = 0; i < 20; i++) recPose = shovedRig.solve(idleAk.leftQ, idleAk.leftGrip);
+    assert(recPose.elbow.y < -0.2, `Expected recovered elbow below -0.20, got ${recPose.elbow.y.toFixed(3)}`);
+    assert(Math.abs(recPose.swivel - freshPose.swivel) < 0.15, `Expected swivel recovery near ${freshPose.swivel.toFixed(3)}, got ${recPose.swivel.toFixed(3)}`);
+
+    // Per-channel keyframe isolation: a key on one part (`right` at t=0.5) must never zero or pull another part (`left`).
+    setReloadPoseStore({
+      rifle_ak: {
+        idle: {
+          interp: 'ease',
+          keys: [
+            { t: 0, left: { pos: [0.04, 0, 0] } },
+            { t: 0.5, right: { pos: [0, 0.05, 0] } },
+            { t: 1, left: { pos: [0.04, 0, 0] } },
+          ],
+        },
+      },
+    });
+    const chanMid = newGunPoseOut();
+    poseGun('rifle_ak', { ...slerpIn, t: 0.5 }, chanMid);
+    assert(
+      Math.abs(chanMid.leftGrip.x - idleAk.leftGrip.x - 0.04) < 1e-5 && Math.abs(chanMid.rightGrip.y - idleAk.rightGrip.y - 0.05) < 1e-5,
+      `Per-channel isolation failed: left dX=${(chanMid.leftGrip.x - idleAk.leftGrip.x).toFixed(4)}, right dY=${(chanMid.rightGrip.y - idleAk.rightGrip.y).toFixed(4)}`,
+    );
+
+    console.log('ok   Block 6: ReloadPoseStore identity, slerp, independence, pinning, channel isolation, twist bounds & vault recovery verified');
   } finally {
     setReloadPoseStore(prevStore);
   }

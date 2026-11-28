@@ -677,7 +677,7 @@ export class Viewmodel {
     if (gmw && gv.wallDist < 5) {
       _wallM.set(...gmw.sockets.muzzle);
       if (gv.mods.includes('mod_suppressor')) _wallM.z -= 0.16;
-      const room = gv.wallDist - 0.1;
+      const room = Math.max(0.22, gv.wallDist - 0.1);
       // A long barrel first tips down about the grip (the arm cannot fold far enough to pull it all back), then
       // what is left is pulled back.
       _wallR.copy(_wallM).applyQuaternion(out.q);
@@ -700,7 +700,7 @@ export class Viewmodel {
         }
       }
       _wallM.applyQuaternion(out.q).add(out.pos);
-      const over = -_wallM.z - room;
+      const over = Math.min(0.26, -_wallM.z - room);
       if (over > 0) {
         out.pos.z += over;
         out.rightGrip.z += over;
