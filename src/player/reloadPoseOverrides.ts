@@ -35,7 +35,10 @@ let activeStore: ReloadPoseStore = {};
 
 const _e = new Euler();
 const _dq = new Quaternion();
-const _v = new Vector3();
+
+function hasVec(v?: [number, number, number]): boolean {
+  return !!v && (v[0] !== 0 || v[1] !== 0 || v[2] !== 0);
+}
 
 function cloneV3(a?: [number, number, number]): [number, number, number] | undefined {
   return a ? [a[0], a[1], a[2]] : undefined;
@@ -170,33 +173,24 @@ function applyRot(q: Quaternion, rot?: [number, number, number], tilt = 0): void
   q.multiply(_dq);
 }
 
-/** Applies optional additive offsets from `public/data/reloadPoses.json` cleanly over procedural `poseGun()` output. */
+/** Applies optional additive offsets from `public/data/reloadPoses.json` independently per part over procedural `poseGun()` output. */
 export function applyReloadPoseOverlay(id: GunId, action: string, k: number, out: GunPoseOut): void {
   const track = activeStore[id]?.[action];
   if (!track || track.keys.length === 0) return;
   const sample = sampleTrack(track, k);
   if (!sample) return;
 
+  const gunMoved = !!(sample.gun && (hasVec(sample.gun.pos) || hasVec(sample.gun.rot)));
   if (sample.gun) {
-    if (sample.gun.rot && (sample.gun.rot[0] || sample.gun.rot[1] || sample.gun.rot[2])) {
-      _dq.setFromEuler(_e.set(sample.gun.rot[0], sample.gun.rot[1], sample.gun.rot[2], 'XYZ'));
-      out.q.multiply(_dq);
-      out.rightQ.multiply(_dq);
-      out.leftQ.multiply(_dq);
-      out.magQ.multiply(_dq);
-      for (const pt of [out.rightGrip, out.leftGrip, out.magPos]) {
-        pt.sub(out.pos).applyQuaternion(_dq).add(out.pos);
-      }
-    }
     if (sample.gun.pos) {
-      _v.set(sample.gun.pos[0], sample.gun.pos[1], sample.gun.pos[2]);
-      out.pos.add(_v);
-      out.rightGrip.add(_v);
-      out.leftGrip.add(_v);
-      out.magPos.add(_v);
+      out.pos.x += sample.gun.pos[0];
+      out.pos.y += sample.gun.pos[1];
+      out.pos.z += sample.gun.pos[2];
     }
+    applyRot(out.q, sample.gun.rot, 0);
   }
 
+  const rightMoved = !!(sample.right && (hasVec(sample.right.pos) || hasVec(sample.right.rot) || (sample.right.wristTilt ?? 0) !== 0));
   if (sample.right) {
     if (sample.right.pos) {
       out.rightGrip.x += sample.right.pos[0];
@@ -215,11 +209,6 @@ export function applyReloadPoseOverlay(id: GunId, action: string, k: number, out
       out.leftGrip.x += sample.left.pos[0];
       out.leftGrip.y += sample.left.pos[1];
       out.leftGrip.z += sample.left.pos[2];
-      if (out.left === 'mag' && !out.magOnGun) {
-        out.magPos.x += sample.left.pos[0];
-        out.magPos.y += sample.left.pos[1];
-        out.magPos.z += sample.left.pos[2];
-      }
     }
     applyRot(out.leftQ, sample.left.rot, sample.left.wristTilt ?? 0);
     if (sample.left.elbowPole && (sample.left.elbowPole[0] || sample.left.elbowPole[1] || sample.left.elbowPole[2])) {
@@ -228,6 +217,7 @@ export function applyReloadPoseOverlay(id: GunId, action: string, k: number, out
     if (sample.left.fingerPose) out.leftPose = sample.left.fingerPose;
   }
 
+  const magMoved = !!(sample.mag && (hasVec(sample.mag.pos) || hasVec(sample.mag.rot)));
   if (sample.mag) {
     if (sample.mag.pos) {
       out.magPos.x += sample.mag.pos[0];
@@ -236,6 +226,9 @@ export function applyReloadPoseOverlay(id: GunId, action: string, k: number, out
     }
     applyRot(out.magQ, sample.mag.rot, 0);
   }
+
+  if (gunMoved || rightMoved) out.gunIndependent = true;
+  if (magMoved || gunMoved) out.magOnGun = false;
 }
 
 export function clonePart(p?: PartOffset): PartOffset | undefined {

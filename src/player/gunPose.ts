@@ -63,6 +63,8 @@ export interface GunPoseOut {
   left: LeftHold;
   /** The magazine (or the shell / the rocket in the left hand): seated on the gun, or where the hand has it. */
   magOnGun: boolean;
+  /** True when the gun or right hand has been posed independently (weapon detached from right hand). */
+  gunIndependent: boolean;
   /** The magazine shows at all (not between dropping the old one and taking the new). */
   magShown: boolean;
   magPos: Vector3;
@@ -680,6 +682,7 @@ export function poseGun(id: GunId, inp: GunPoseInput, out: GunPoseOut): void {
   out.rocket = inp.chamber;
   out.onBolt = false;
   out.magOnGun = true;
+  out.gunIndependent = false;
   out.magShown = true;
   out.left = 'gun';
   // Left hand on its socket (the pump moves under it).
@@ -1218,6 +1221,7 @@ export function newGunPoseOut(): GunPoseOut {
     leftGrip: new Vector3(),
     left: 'gun',
     magOnGun: true,
+    gunIndependent: false,
     magShown: true,
     magPos: new Vector3(),
     magQ: new Quaternion(),

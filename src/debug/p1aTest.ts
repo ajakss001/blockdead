@@ -186,7 +186,48 @@ export async function main(): Promise<number> {
     assert(Math.abs(mod.pos.y - baseA.pos.y + 0.015) < 1e-4, `Expected -0.015 gun.pos.y overlay, got ${mod.pos.y - baseA.pos.y}`);
     assert(mod.leftPose === 'grip_support', `Expected leftPose='grip_support', got ${mod.leftPose}`);
     assert(mod.elbowPoleL !== null && Math.abs(mod.elbowPoleL.x + 0.4) < 1e-4, 'Expected elbowPoleL override');
-    console.log('ok   Block 6: ReloadPoseStore empty identity, additive keyframe overlay & JSON round-trip verified');
+
+    // Part independence: moving/rotating one part must never move/rotate any other part.
+    const checkIndependent = (keyData: NonNullable<ReloadPoseStore['rifle_ak']>['reloadEmpty'], fn: (o: ReturnType<typeof newGunPoseOut>) => void) => {
+      setReloadPoseStore({ rifle_ak: { reloadEmpty: keyData } });
+      const out = newGunPoseOut();
+      poseGun('rifle_ak', poseIn, out);
+      fn(out);
+    };
+
+    checkIndependent({ interp: 'linear', keys: [{ t: 0.5, gun: { pos: [0.05, -0.04, 0.03], rot: [0.2, -0.3, 0.15] } }] }, (o) => {
+      assert(o.gunIndependent && !o.magOnGun, 'gun override must set gunIndependent=true and magOnGun=false');
+      assert(o.pos.distanceTo(baseA.pos) > 0.05 && o.q.angleTo(baseA.q) > 0.1, 'gun override must transform gun');
+      assert(o.leftGrip.distanceTo(baseA.leftGrip) < 1e-6 && o.leftQ.angleTo(baseA.leftQ) < 1e-6, 'gun override must not move/rotate left hand');
+      assert(o.rightGrip.distanceTo(baseA.rightGrip) < 1e-6 && o.rightQ.angleTo(baseA.rightQ) < 1e-6, 'gun override must not move/rotate right hand');
+      assert(o.magPos.distanceTo(baseA.magPos) < 1e-6 && o.magQ.angleTo(baseA.magQ) < 1e-6, 'gun override must not move/rotate magazine');
+    });
+
+    assert(baseA.left === 'mag' && !baseA.magOnGun, `Expected left=mag and !magOnGun at k=0.5, got left=${baseA.left}, magOnGun=${baseA.magOnGun}`);
+    checkIndependent({ interp: 'linear', keys: [{ t: 0.5, left: { pos: [0.04, 0.03, -0.02], rot: [0.1, 0.2, -0.15] } }] }, (o) => {
+      assert(o.leftGrip.distanceTo(baseA.leftGrip) > 0.03 && o.leftQ.angleTo(baseA.leftQ) > 0.1, 'left override must move/rotate left hand');
+      assert(o.magPos.distanceTo(baseA.magPos) < 1e-6 && o.magQ.angleTo(baseA.magQ) < 1e-6, 'left override must not move/rotate magazine');
+      assert(o.pos.distanceTo(baseA.pos) < 1e-6 && o.q.angleTo(baseA.q) < 1e-6, 'left override must not move/rotate gun');
+      assert(o.rightGrip.distanceTo(baseA.rightGrip) < 1e-6 && o.rightQ.angleTo(baseA.rightQ) < 1e-6, 'left override must not move/rotate right hand');
+    });
+
+    checkIndependent({ interp: 'linear', keys: [{ t: 0.5, right: { pos: [-0.03, 0.05, 0.02], rot: [-0.2, 0.15, 0.1] } }] }, (o) => {
+      assert(o.gunIndependent, 'right override must set gunIndependent=true');
+      assert(o.rightGrip.distanceTo(baseA.rightGrip) > 0.03 && o.rightQ.angleTo(baseA.rightQ) > 0.1, 'right override must move/rotate right hand');
+      assert(o.pos.distanceTo(baseA.pos) < 1e-6 && o.q.angleTo(baseA.q) < 1e-6, 'right override must not move/rotate gun');
+      assert(o.leftGrip.distanceTo(baseA.leftGrip) < 1e-6 && o.leftQ.angleTo(baseA.leftQ) < 1e-6, 'right override must not move/rotate left hand');
+      assert(o.magPos.distanceTo(baseA.magPos) < 1e-6 && o.magQ.angleTo(baseA.magQ) < 1e-6, 'right override must not move/rotate magazine');
+    });
+
+    checkIndependent({ interp: 'linear', keys: [{ t: 0.5, mag: { pos: [0.02, -0.06, 0.04], rot: [0.25, -0.1, 0.3] } }] }, (o) => {
+      assert(!o.magOnGun, 'mag override must set magOnGun=false');
+      assert(o.magPos.distanceTo(baseA.magPos) > 0.05 && o.magQ.angleTo(baseA.magQ) > 0.1, 'mag override must move/rotate magazine');
+      assert(o.pos.distanceTo(baseA.pos) < 1e-6 && o.q.angleTo(baseA.q) < 1e-6, 'mag override must not move/rotate gun');
+      assert(o.leftGrip.distanceTo(baseA.leftGrip) < 1e-6 && o.leftQ.angleTo(baseA.leftQ) < 1e-6, 'mag override must not move/rotate left hand');
+      assert(o.rightGrip.distanceTo(baseA.rightGrip) < 1e-6 && o.rightQ.angleTo(baseA.rightQ) < 1e-6, 'mag override must not move/rotate right hand');
+    });
+
+    console.log('ok   Block 6: ReloadPoseStore empty identity, additive keyframe overlay & per-part independence verified');
   } finally {
     setReloadPoseStore(prevStore);
   }

@@ -722,11 +722,20 @@ export class Viewmodel {
     // The fist turned about the grip (the sights): the gun stays where the pose has it.
     {
       const g = this.guns.get(id)!;
-      // hand ← gun from the rig's hand frame now (the grip editor may have moved it).
-      const dm = gunRigData(id).main;
-      g.base.compose(dm.at, dm.q, _one).invert();
-      _m4.makeTranslation(GRIP_X, 0, GRIP_Z).multiply(_m4b.makeRotationY(-out.rollR)).multiply(g.base);
-      _m4.decompose(g.holder.position, g.holder.quaternion, g.holder.scale);
+      const independentGun = out.gunIndependent || this.editorPreview !== null;
+      if (independentGun) {
+        if (g.holder.parent !== this.root) this.root.add(g.holder);
+        g.holder.position.copy(out.pos);
+        g.holder.quaternion.copy(out.q);
+        g.holder.scale.set(1, 1, 1);
+      } else {
+        if (g.holder.parent !== this.handR) this.handR.add(g.holder);
+        // hand ← gun from the rig's hand frame now (the grip editor may have moved it).
+        const dm = gunRigData(id).main;
+        g.base.compose(dm.at, dm.q, _one).invert();
+        _m4.makeTranslation(GRIP_X, 0, GRIP_Z).multiply(_m4b.makeRotationY(-out.rollR)).multiply(g.base);
+        _m4.decompose(g.holder.position, g.holder.quaternion, g.holder.scale);
+      }
     }
     rig.right.pole.copy(POLE_R);
     rig.left.pole.copy(POLE_L);
@@ -742,7 +751,7 @@ export class Viewmodel {
     p.pump.position.z = out.pump;
     model.setBoltLift(out.boltLift);
     p.mag.visible = out.magShown;
-    if (out.magOnGun) {
+    if (out.magOnGun && !this.editorPreview) {
       p.mag.position.set(...model.sockets.mag);
       p.mag.quaternion.identity();
     } else {
@@ -779,8 +788,13 @@ export class Viewmodel {
     const bobY = Math.sin(f.stepPhase * 2) * 0.005 * amp;
     const breathe = Math.sin(this.time * 1.6) * 0.0035 * (1 - 0.9 * this.ads);
     const waver = tired * 0.004;
-    this.root.position.set(bobX + this.swayX + Math.sin(this.time * 0.9) * waver, bobY + this.swayY + breathe + Math.sin(this.time * 1.3 + 1) * waver, 0);
-    this.root.rotation.set(this.swayY * 1.2, this.swayX * 2, this.swayX * 1.5);
+    if (this.editorPreview) {
+      this.root.position.set(0, 0, 0);
+      this.root.rotation.set(0, 0, 0);
+    } else {
+      this.root.position.set(bobX + this.swayX + Math.sin(this.time * 0.9) * waver, bobY + this.swayY + breathe + Math.sin(this.time * 1.3 + 1) * waver, 0);
+      this.root.rotation.set(this.swayY * 1.2, this.swayX * 2, this.swayX * 1.5);
+    }
     this.root.updateMatrixWorld(true);
     const hp = gripHands(id, true, true);
     this.arms.setPose(0, out.rightPose ?? hp.R, dt);

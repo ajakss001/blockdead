@@ -342,7 +342,7 @@ export function installReloadPoseEditor(ctx: GameContext, scene: WorldScene, ope
     const rot = off.rot ?? [0, 0, 0];
     for (let a = 0; a < 3; a++) {
       const axis = ['X', 'Y', 'Z'][a];
-      makeAxisSlider(`Pos ${axis} (m)`, -0.25, 0.25, 0.002, pos[a], 1, (v) =>
+      makeAxisSlider(`Pos ${axis} (m)`, -0.5, 0.5, 0.002, pos[a], 1, (v) =>
         writeActiveOffset((o) => {
           const p = (o.pos ??= [0, 0, 0]);
           p[a] = v;
@@ -705,7 +705,7 @@ export function installReloadPoseEditor(ctx: GameContext, scene: WorldScene, ope
       writeActiveOffset((o) => {
         if (gizmoMode === 'move') {
           const p = (o.pos ??= [0, 0, 0]);
-          p[idx] = Math.max(-0.25, Math.min(0.25, p[idx] + delta));
+          p[idx] = Math.max(-0.5, Math.min(0.5, p[idx] + delta));
         } else {
           const r = (o.rot ??= [0, 0, 0]);
           r[idx] = Math.max(-Math.PI, Math.min(Math.PI, r[idx] + delta));
