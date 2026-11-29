@@ -295,34 +295,34 @@ export async function main(): Promise<number> {
     h.bandits.dispose();
   }
 
-  // 7) EFT faction hostility matrix (no cultists): factions notice, shoot, kill and drop corpse loot on cross-faction fights.
+  // 7) Faction hostility matrix: Aegis Bio vs Valkyrie Corp vs Scavs vs Black Raiders vs Boss.
   {
-    assert(areFactionsHostile('bear', 'usec') === true, 'BEAR and USEC must be hostile');
-    assert(areFactionsHostile('bear', 'scavs') === true, 'BEAR and Scavs must be hostile');
-    assert(areFactionsHostile('usec', 'black') === true, 'USEC and Black Raiders must be hostile');
+    assert(areFactionsHostile('aegis', 'valkyrie') === true, 'Aegis Bio and Valkyrie Corp must be hostile');
+    assert(areFactionsHostile('aegis', 'scavs') === true, 'Aegis Bio and Scavs must be hostile');
+    assert(areFactionsHostile('valkyrie', 'black') === true, 'Valkyrie Corp and Black Raiders must be hostile');
     assert(areFactionsHostile('black', 'scavs') === true, 'Black Raiders and Scavs must be hostile');
-    assert(areFactionsHostile('boss', 'bear') === true, 'Boss faction and BEAR must be hostile');
-    assert(areFactionsHostile('bear', 'bear') === false, 'BEAR must not shoot own faction');
-    assert(areFactionsHostile('usec', 'usec') === false, 'USEC must not shoot own faction');
+    assert(areFactionsHostile('boss', 'aegis') === true, 'Boss faction and Aegis Bio must be hostile');
+    assert(areFactionsHostile('aegis', 'aegis') === false, 'Aegis Bio must not shoot own faction');
+    assert(areFactionsHostile('valkyrie', 'valkyrie') === false, 'Valkyrie Corp must not shoot own faction');
     assert(areFactionsHostile('black', 'black') === false, 'Black Raiders must not shoot own faction');
     assert(areFactionsHostile('scavs', 'scavs') === false, 'Scavs must not shoot own faction');
 
     const h = createHarness();
-    const bear = h.spawn.spawnBot(0, 0, 0, 'bear', 'street', 'rifle_ak', true);
-    const usec = h.spawn.spawnBot(0, 0, 10, 'usec', 'street', 'pistol_g17', true);
-    bear.yaw = 0;
-    bear.patrolYaw = 0;
-    usec.yaw = Math.PI;
-    usec.patrolYaw = Math.PI;
+    const aegis = h.spawn.spawnBot(0, 0, 0, 'aegis', 'street', 'rifle_ak', true);
+    const valkyrie = h.spawn.spawnBot(0, 0, 10, 'valkyrie', 'street', 'pistol_g17', true);
+    aegis.yaw = 0;
+    aegis.patrolYaw = 0;
+    valkyrie.yaw = Math.PI;
+    valkyrie.patrolYaw = Math.PI;
     // Place observer player at 65m (outside 38m aggro sightRange, inside 96m despawn radius).
-    for (let i = 0; i < 1200 && !bear.isDead && !usec.isDead; i++) {
+    for (let i = 0; i < 1200 && !aegis.isDead && !valkyrie.isDead; i++) {
       h.bandits.update(1 / 60, 0, 0, 65, false, false);
     }
     // Step further so settled corpse registers loot container
     for (let i = 0; i < 160; i++) h.bandits.update(1 / 60, 0, 0, 65, false, false);
-    assert(bear.hp < bear.maxHp || usec.hp < usec.maxHp, 'Hostile factions did not exchange gunfire damage');
-    assert(bear.isDead || usec.isDead, `Cross-faction firefight failed to produce a kill (bear=${bear.hp}, usec=${usec.hp})`);
-    const deadBot = bear.isDead ? bear : usec;
+    assert(aegis.hp < aegis.maxHp || valkyrie.hp < valkyrie.maxHp, 'Hostile factions did not exchange gunfire damage');
+    assert(aegis.isDead || valkyrie.isDead, `Cross-faction firefight failed to produce a kill (aegis=${aegis.hp}, valkyrie=${valkyrie.hp})`);
+    const deadBot = aegis.isDead ? aegis : valkyrie;
     assert(h.lootedDrops.includes(deadBot.id), 'Bot killed by rival faction did not drop lootable corpse');
     h.bandits.dispose();
   }
@@ -337,7 +337,7 @@ export async function main(): Promise<number> {
     doorsInWorld.add(1, [{ hx: -0.5, hz: 0, y: 0, yaw: 0, swing: 1, barricaded: false, width: 1.0, height: 2.1, open: false }]);
     const hDoor = createHarness(doorsInWorld, world, scene);
 
-    const bot = hDoor.spawn.spawnBot(0, 0, -1.2, 'bear', 'indoor', 'rifle_ak', true);
+    const bot = hDoor.spawn.spawnBot(0, 0, -1.2, 'aegis', 'indoor', 'rifle_ak', true);
     bot.investigateX = 0;
     bot.investigateZ = 2.5;
     bot.investigateT = 4.0;
@@ -500,7 +500,7 @@ export async function main(): Promise<number> {
     h.world.resolveCircle(walkProbe, 0.34);
     assert(walkProbe.z <= -0.34, `Window glass failed to block walking (probe.z=${walkProbe.z.toFixed(3)})`);
 
-    const bot = h.spawn.spawnBot(0, 0, -6.0, 'bear', 'street', 'rifle_ak', true);
+    const bot = h.spawn.spawnBot(0, 0, -6.0, 'aegis', 'street', 'rifle_ak', true);
     bot.yaw = 0;
     bot.patrolYaw = 0;
     bot.glassFlank = false;
@@ -517,7 +517,7 @@ export async function main(): Promise<number> {
   {
     const h = createHarness();
     h.world.addBox(-2.2, 0.65, 2.2, 0.95, 0, 3);
-    const bot = h.spawn.spawnBot(0, 0, 0.28, 'bear', 'street', 'rifle_ak', true);
+    const bot = h.spawn.spawnBot(0, 0, 0.28, 'aegis', 'street', 'rifle_ak', true);
     bot.yaw = 0;
     bot.patrolYaw = 0;
     bot.state = 'combat';
@@ -542,11 +542,11 @@ export async function main(): Promise<number> {
   {
     const h = createHarness();
     const scav = h.spawn.spawnBot(0, 0, 0, 'scavs', 'street', 'rifle_ak', true);
-    const bear = h.spawn.spawnBot(5, 0, 0, 'bear', 'street', 'rifle_ak', true);
+    const aegis = h.spawn.spawnBot(5, 0, 0, 'aegis', 'street', 'rifle_ak', true);
     const scavDeg = (scav.maxTurnRate * 180) / Math.PI;
-    const bearDeg = (bear.maxTurnRate * 180) / Math.PI;
+    const aegisDeg = (aegis.maxTurnRate * 180) / Math.PI;
     assert(scavDeg >= 119.9 && scavDeg <= 160.1, `Scav turn rate out of [120,160] deg/s: ${scavDeg.toFixed(1)}`);
-    assert(bearDeg >= 179.9 && bearDeg <= 240.1, `BEAR turn rate out of [180,240] deg/s: ${bearDeg.toFixed(1)}`);
+    assert(aegisDeg >= 179.9 && aegisDeg <= 240.1, `Aegis turn rate out of [180,240] deg/s: ${aegisDeg.toFixed(1)}`);
     h.bandits.dispose();
 
     const hTurn = createHarness();
@@ -580,7 +580,7 @@ export async function main(): Promise<number> {
   // 16) Target stickiness (1.5-2.5s lock prevents oscillation) + immediate override on <4m close threat.
   {
     const h = createHarness();
-    const bot = h.spawn.spawnBot(0, 0, 0, 'bear', 'street', 'rifle_ak', true);
+    const bot = h.spawn.spawnBot(0, 0, 0, 'aegis', 'street', 'rifle_ak', true);
     bot.yaw = 0;
     bot.patrolYaw = 0;
     const zmb = h.zombies.spawnAt(0.5, 11.5, 'idle');
@@ -622,19 +622,19 @@ export async function main(): Promise<number> {
     for (let i = 0; i < 24; i++) h.bandits.update(1 / 60, 0, 0, 10, false, false);
     assert(h.playerDmg === 0, 'Scav fired before finishing human reaction time');
 
-    const bear = h.spawn.spawnBot(15, 0, 0, 'bear', 'street', 'rifle_ak', true);
-    bear.yaw = 0;
-    bear.patrolYaw = 0;
+    const aegis = h.spawn.spawnBot(15, 0, 0, 'aegis', 'street', 'rifle_ak', true);
+    aegis.yaw = 0;
+    aegis.patrolYaw = 0;
     h.bandits.update(1 / 60, 15, 0, 10, false, false);
-    assert(bear.state === 'combat', 'BEAR failed to spot player in front');
-    assert(bear.reactT >= 0.22 && bear.reactT <= 0.41, `BEAR reaction time out of [0.25,0.40]s: ${bear.reactT.toFixed(3)}s`);
+    assert(aegis.state === 'combat', 'Aegis Bio failed to spot player in front');
+    assert(aegis.reactT >= 0.22 && aegis.reactT <= 0.41, `Aegis Bio reaction time out of [0.25,0.40]s: ${aegis.reactT.toFixed(3)}s`);
     h.bandits.dispose();
   }
 
   // 18) Aim tracking inertia (smooth lag on fast lateral strafe) + EFT accuracy warm-up progression.
   {
     const h = createHarness();
-    const bot = h.spawn.spawnBot(0, 0, 0, 'bear', 'street', 'rifle_ak', true);
+    const bot = h.spawn.spawnBot(0, 0, 0, 'aegis', 'street', 'rifle_ak', true);
     bot.yaw = 0;
     bot.patrolYaw = 0;
     bot.fireCd = 0;
@@ -659,7 +659,7 @@ export async function main(): Promise<number> {
   // 19) Strict sprint/ADS lockout: weapon lowered & 0 shots during sprint, 0.25-0.35s ADS raise after sprint, and <= BOT_ADS_SPEED while shooting.
   {
     const h = createHarness();
-    const bot = h.spawn.spawnBot(0, 0, 28, 'bear', 'street', 'rifle_ak', true);
+    const bot = h.spawn.spawnBot(0, 0, 28, 'aegis', 'street', 'rifle_ak', true);
     bot.yaw = Math.PI;
     bot.patrolYaw = Math.PI;
     bot.state = 'combat';
@@ -710,7 +710,7 @@ export async function main(): Promise<number> {
     const h = createHarness();
     // Low vehicle/barrier cover between bot at (2, 0, 2.5) and player at (0, 0, 15.0)
     h.world.addBox(-1.5, 5.2, 1.5, 6.2, 0, 1.15);
-    const bot = h.spawn.spawnBot(2.2, 0, 2.5, 'usec', 'street', 'rifle_m4a1', true);
+    const bot = h.spawn.spawnBot(2.2, 0, 2.5, 'valkyrie', 'street', 'rifle_m4a1', true);
     bot.yaw = 0;
     bot.patrolYaw = 0;
     bot.reactT = 0;
@@ -792,7 +792,7 @@ export async function main(): Promise<number> {
     // 22b: Corner wall-graze guard prevents hitting player tucked 0.22 m behind wall corner
     const hCorner = createHarness();
     hCorner.world.addBox(-5, -0.15, 0, 0.15, 0, 3);
-    const cb = hCorner.spawn.spawnBot(0.38, 0, -6.0, 'bear', 'street', 'rifle_ak', true);
+    const cb = hCorner.spawn.spawnBot(0.38, 0, -6.0, 'aegis', 'street', 'rifle_ak', true);
     cb.yaw = 0;
     cb.state = 'combat';
     cb.reactT = 0;
@@ -859,6 +859,52 @@ export async function main(): Promise<number> {
     pt.dispose();
   }
 
-  console.log('[banditTest] ALL 24 SUITES PASSED (walls/doors, factions, bosses, 2-bone IK, nav, glass, anti-stuck, turn/FOV/lock/warm-up, sprint/ADS/cover/reload-push/corpse/smoke).');
+  // 25) Aegis Bio & Valkyrie Corp deploy strictly in 3-man Goons squads with military(AK) / SWAT(M4A1) gear.
+  {
+    const h = createHarness();
+    const runner = h.bandits as unknown as {
+      trySpawnSquad(px: number, pz: number, playerArmed: boolean, room: number): void;
+    };
+    const seenAegis: Bandit[][] = [];
+    const seenValkyrie: Bandit[][] = [];
+    for (let i = 0; i < 60; i++) {
+      runner.trySpawnSquad(0, 0, true, 12);
+      const bySquad = new Map<number, Bandit[]>();
+      for (const b of h.bandits.list) {
+        if (b.faction === 'aegis' || b.faction === 'valkyrie') {
+          const arr = bySquad.get(b.squadId) ?? [];
+          arr.push(b);
+          bySquad.set(b.squadId, arr);
+        }
+      }
+      for (const sq of bySquad.values()) {
+        if (sq[0].faction === 'aegis') seenAegis.push(sq);
+        else seenValkyrie.push(sq);
+      }
+      for (let j = h.bandits.list.length - 1; j >= 0; j--) h.bandits.list[j].state = 'dead';
+      h.bandits.dispose();
+    }
+    assert(seenAegis.length > 0 && seenValkyrie.length > 0, `Expected both Aegis Bio and Valkyrie Corp squads (aegis=${seenAegis.length}, valkyrie=${seenValkyrie.length})`);
+    for (const sq of seenAegis) {
+      assert(sq.length === 3, `Aegis Bio must spawn only in trios, got ${sq.length}`);
+      const roles = new Set(sq.map((b) => b.role));
+      assert(roles.has('goon_assault') && roles.has('goon_support') && roles.has('goon_marksman'), 'Aegis Bio trio missing Goons roles');
+      for (const b of sq) {
+        assert(b.weapon === 'rifle_ak', `Aegis Bio expected rifle_ak, got ${b.weapon}`);
+        assert(b.worn.outfit === 'outfitMilitary' && b.worn.vest === 'vestMilitary' && b.worn.head === 'helmetMilitary', 'Aegis Bio expected full military gear');
+      }
+    }
+    for (const sq of seenValkyrie) {
+      assert(sq.length === 3, `Valkyrie Corp must spawn only in trios, got ${sq.length}`);
+      const roles = new Set(sq.map((b) => b.role));
+      assert(roles.has('goon_assault') && roles.has('goon_support') && roles.has('goon_marksman'), 'Valkyrie Corp trio missing Goons roles');
+      for (const b of sq) {
+        assert(b.weapon === 'rifle_m4a1', `Valkyrie Corp expected rifle_m4a1, got ${b.weapon}`);
+        assert(b.worn.outfit === 'outfitSwat' && b.worn.vest === 'vestSwat' && b.worn.head === 'helmetSwat', 'Valkyrie Corp expected full SWAT gear');
+      }
+    }
+  }
+
+  console.log('[banditTest] ALL 25 SUITES PASSED (walls/doors, factions, bosses, 2-bone IK, nav, glass, anti-stuck, turn/FOV/lock/warm-up, sprint/ADS/cover/reload-push/corpse/smoke/corps).');
   return 0;
 }

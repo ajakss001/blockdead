@@ -358,7 +358,7 @@ export async function main(): Promise<number> {
     };
     const b1 = spawner.spawnBot(3, 0, 0, 'scavs', 'street', 'rifle_ak', true);
     if (bandits.hit(b1, 500, 0, 0, true)) recordKill('bandit', b1.faction);
-    const b2 = spawner.spawnBot(10, 0, 0, 'bear', 'street', 'rifle_m4a1', true);
+    const b2 = spawner.spawnBot(10, 0, 0, 'aegis', 'street', 'rifle_ak', true);
     b2.hp = 30;
     for (const fac of bandits.ramByCar(10, 0, 35, 0, 2.0)) recordKill('bandit', fac);
 
@@ -367,7 +367,7 @@ export async function main(): Promise<number> {
         skills.banditKills === 2 &&
         skills.kills === 5 &&
         skills.banditKillsByFaction.scavs === 1 &&
-        skills.banditKillsByFaction.bear === 1,
+        skills.banditKillsByFaction.aegis === 1,
       `Block4: kill counters track separately (zombies=${skills.zombieKills}/3, bandits=${skills.banditKills}/2, total=${skills.kills}/5)`,
     );
 

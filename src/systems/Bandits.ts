@@ -1,7 +1,7 @@
 /**
  * Living tactical survivor AI (EFT-inspired):
  * - Mixamo skeletons with crouch blending and analytical 2-bone IK two-handed weapon stances
- * - Faction war matrix: Scavs vs BEAR vs USEC vs Black Raiders vs Bosses & Guards (+ vs Zombies/Player)
+ * - Faction war matrix: Scavs vs Aegis Bio vs Valkyrie Corp vs Black Raiders vs Bosses & Guards (+ vs Zombies/Player)
  * - Tactical combat: cover search, crouch-peek bursts, flanking, reloading/healing behind cover, door opening
  * - Indoor ambushers ("rats") waiting silently in dark rooms/stairwells and 3 unique Bosses with escort squads
  */
@@ -49,7 +49,7 @@ import type { Worn } from './Inventory';
 import type { BanditTarget, Zombie, ZombieSim } from './zombies';
 import type { RayHitDetail } from '../world/CollisionWorld';
 
-export type FactionId = 'scavs' | 'bear' | 'usec' | 'black' | 'boss' | 'pmc' | 'snipers';
+export type FactionId = 'scavs' | 'aegis' | 'valkyrie' | 'black' | 'boss' | 'pmc' | 'snipers';
 export type SpawnKind = 'street' | 'indoor' | 'sniper' | 'boss';
 export type BotRole = 'regular' | 'ambusher' | 'boss' | 'guard' | 'goon_assault' | 'goon_support' | 'goon_marksman';
 export type BotMoveMode = 'idle' | 'walk' | 'aim_walk' | 'sprint';
@@ -177,7 +177,7 @@ export function botDifficultyOf(b: { faction: FactionId; role: BotRole; spawnKin
   }
   if (b.faction === 'black') return BOT_DIFFICULTY.black;
   if (b.faction === 'snipers' || b.spawnKind === 'sniper') return BOT_DIFFICULTY.snipers;
-  if (b.faction === 'bear' || b.faction === 'usec' || b.faction === 'pmc' || b.role === 'ambusher') {
+  if (b.faction === 'aegis' || b.faction === 'valkyrie' || b.faction === 'pmc' || b.role === 'ambusher') {
     return BOT_DIFFICULTY.pmc;
   }
   return BOT_DIFFICULTY.scavs;
@@ -308,13 +308,13 @@ const FACTION_OUTFITS: Record<FactionId, readonly Worn[]> = {
     { outfit: 'outfitMechanic', head: null, face: null, mask: null, torso: null, vest: null, hands: null, legs: null, feet: 'boots', back: 'backpackSchool', bag: null },
     { outfit: null, head: null, face: null, mask: 'maskHalf', torso: 'leatherJacket', vest: null, hands: null, legs: 'jeans', feet: 'boots', back: null, bag: null },
   ],
-  bear: [
-    { outfit: 'outfitMilitary', head: 'helmetMilitary', face: null, mask: 'balaclava', torso: null, vest: 'vestMilitary', hands: 'tacticalGloves', legs: null, feet: 'combatBoots', back: 'backpackMilitary', bag: null },
-    { outfit: 'outfitMilitary', head: 'helmetMilitary', face: 'gogglesTactical', mask: 'shemagh', torso: null, vest: 'vestMilitary', hands: 'tacticalGloves', legs: null, feet: 'combatBoots', back: 'backpackHiking', bag: null },
+  aegis: [
+    { outfit: 'outfitMilitary', head: 'helmetMilitary', face: 'gogglesTactical', mask: 'balaclava', torso: null, vest: 'vestMilitary', hands: 'tacticalGloves', legs: null, feet: 'combatBoots', back: 'backpackMilitary', bag: null },
+    { outfit: 'outfitMilitary', head: 'helmetMilitary', face: 'gogglesTactical', mask: 'shemagh', torso: null, vest: 'vestMilitary', hands: 'tacticalGloves', legs: null, feet: 'combatBoots', back: 'backpackMilitary', bag: null },
   ],
-  usec: [
+  valkyrie: [
     { outfit: 'outfitSwat', head: 'helmetSwat', face: 'gogglesTactical', mask: 'balaclava', torso: null, vest: 'vestSwat', hands: 'tacticalGloves', legs: null, feet: 'combatBoots', back: 'backpackMilitary', bag: null },
-    { outfit: 'outfitSwat', head: 'helmetSwat', face: null, mask: 'shemagh', torso: null, vest: 'vestSwat', hands: 'tacticalGloves', legs: null, feet: 'combatBoots', back: 'backpackHiking', bag: null },
+    { outfit: 'outfitSwat', head: 'helmetSwat', face: 'gogglesTactical', mask: 'shemagh', torso: null, vest: 'vestSwat', hands: 'tacticalGloves', legs: null, feet: 'combatBoots', back: 'backpackMilitary', bag: null },
   ],
   black: [
     { outfit: 'outfitSwat', head: 'helmetSwat', face: 'gogglesTactical', mask: 'balaclava', torso: null, vest: 'vestSwat', hands: 'tacticalGloves', legs: null, feet: 'combatBoots', back: 'backpackMilitary', bag: null },
@@ -333,8 +333,8 @@ const FACTION_OUTFITS: Record<FactionId, readonly Worn[]> = {
 
 const FACTION_TINTS: Record<FactionId, readonly number[]> = {
   scavs: [0x6e4f3a, 0x3f4e5e, 0x585346, 0x4b3b36, 0x3b4a3c, 0x62503c],
-  bear: [0x3c4a32, 0x454e38, 0x323b2c],
-  usec: [0x3a424c, 0x464e56, 0x2c343d],
+  aegis: [0x3c4a32, 0x454e38, 0x323b2c],
+  valkyrie: [0x242a32, 0x2c343d, 0x1e242b],
   black: [0x14161a],
   boss: [0x582422, 0x1e2228],
   pmc: [0x3b4432, 0x2c302e, 0x454a3a, 0x25282c],
@@ -573,12 +573,22 @@ export interface Bandit extends BanditTarget {
 function factionTitle(faction: FactionId, role: BotRole, preset?: BossPreset): string {
   if (preset) return preset.name;
   if (role === 'guard') return 'Охранник босса';
+  if (faction === 'aegis') {
+    if (role === 'goon_assault') return 'Aegis Bio · Штурмовик';
+    if (role === 'goon_support') return 'Aegis Bio · Поддержка';
+    if (role === 'goon_marksman') return 'Aegis Bio · Снайпер';
+    return 'Оперативник Aegis Bio';
+  }
+  if (faction === 'valkyrie') {
+    if (role === 'goon_assault') return 'Valkyrie · Штурмовик';
+    if (role === 'goon_support') return 'Valkyrie · Поддержка';
+    if (role === 'goon_marksman') return 'Valkyrie · Снайпер';
+    return 'Оперативник Valkyrie Corp';
+  }
   if (role === 'goon_assault') return 'Goon · Штурмовик';
   if (role === 'goon_support') return 'Goon · Пулемётчик';
   if (role === 'goon_marksman') return 'Goon · Снайпер';
   switch (faction) {
-    case 'bear': return 'Оперативник BEAR';
-    case 'usec': return 'Боец USEC';
     case 'black': return 'Чёрный рейдер';
     case 'boss': return 'Свита босса';
     case 'snipers': return 'Снайпер';
@@ -599,14 +609,15 @@ function randomLook(customName?: string): Appearance {
 
 function rollMods(weapon: GunId, faction: FactionId, role: BotRole): ModId[] {
   const mods: ModId[] = [];
-  const elite = faction === 'black' || faction === 'boss' || role === 'guard';
-  const supChance = faction === 'black' ? 0.92 : elite ? 0.72 : faction === 'bear' || faction === 'usec' || faction === 'pmc' ? 0.45 : 0;
-  const magChance = faction === 'black' || role === 'boss' ? 0.85 : faction !== 'scavs' ? 0.5 : 0;
+  const corp = faction === 'aegis' || faction === 'valkyrie';
+  const elite = faction === 'black' || faction === 'boss' || role === 'guard' || corp;
+  const supChance = faction === 'black' ? 0.92 : corp ? 0.85 : elite ? 0.72 : faction === 'pmc' ? 0.45 : 0;
+  const magChance = faction === 'black' || role === 'boss' || corp ? 0.85 : faction !== 'scavs' ? 0.5 : 0;
   if (MOD_FITS.mod_suppressor.includes(weapon) && Math.random() < supChance) mods.push('mod_suppressor');
   if (MOD_FITS.mod_ext_mag_ak.includes(weapon) && Math.random() < magChance) mods.push('mod_ext_mag_ak');
   else if (MOD_FITS.mod_ext_mag_m4.includes(weapon) && Math.random() < magChance) mods.push('mod_ext_mag_m4');
   else if (MOD_FITS.mod_ext_mag_g17.includes(weapon) && Math.random() < magChance) mods.push('mod_ext_mag_g17');
-  if (MOD_FITS.mod_flashlight.includes(weapon) && Math.random() < (elite ? 0.75 : 0.4)) mods.push('mod_flashlight');
+  if (MOD_FITS.mod_flashlight.includes(weapon) && Math.random() < (corp ? 0.8 : elite ? 0.75 : 0.4)) mods.push('mod_flashlight');
   return mods;
 }
 
@@ -668,12 +679,13 @@ function buildBanditLootAndCorpse(
     }
   } else {
     const g = GUNS[weapon as BanditGunId];
-    const extraMul = role === 'boss' ? 2 : faction === 'black' ? 1.5 : 1;
+    const corp = faction === 'aegis' || faction === 'valkyrie';
+    const extraMul = role === 'boss' ? 2 : faction === 'black' || corp ? 1.5 : 1;
     const totalAmmo = Math.round((40 + Math.floor(Math.random() * 26)) * extraMul);
     const rigTarget = worn.vest ? rig : pockets;
     pushStack(rigTarget, g.caliber, totalAmmo);
     if (g.mag) {
-      const magCount = role === 'boss' ? 3 : faction === 'black' ? 2 : 1 + (Math.random() < 0.55 ? 1 : 0);
+      const magCount = role === 'boss' ? 3 : faction === 'black' || corp ? 2 : 1 + (Math.random() < 0.55 ? 1 : 0);
       for (let i = 0; i < magCount; i++) pushStack(rigTarget, g.mag, 1);
     }
     pushStack(rigTarget, 'bandage', role === 'boss' ? 3 : 2);
@@ -703,18 +715,30 @@ function buildBanditLootAndCorpse(
       ? `Босс · ${look.name}`
       : role === 'guard'
         ? 'Охранник босса'
-        : role === 'goon_assault'
-          ? 'Goon · Штурмовик'
-          : role === 'goon_support'
-            ? 'Goon · Пулемётчик'
-            : role === 'goon_marksman'
-              ? 'Goon · Снайпер'
-              : faction === 'black'
-                ? 'Чёрный рейдер'
-                : faction === 'bear'
-                  ? 'ЧВК BEAR'
-                  : faction === 'usec'
-                    ? 'ЧВК USEC'
+        : faction === 'aegis'
+          ? role === 'goon_assault'
+            ? 'Aegis Bio · Штурмовик'
+            : role === 'goon_support'
+              ? 'Aegis Bio · Поддержка'
+              : role === 'goon_marksman'
+                ? 'Aegis Bio · Снайпер'
+                : 'Оперативник Aegis Bio'
+          : faction === 'valkyrie'
+            ? role === 'goon_assault'
+              ? 'Valkyrie · Штурмовик'
+              : role === 'goon_support'
+                ? 'Valkyrie · Поддержка'
+                : role === 'goon_marksman'
+                  ? 'Valkyrie · Снайпер'
+                  : 'Оперативник Valkyrie Corp'
+            : role === 'goon_assault'
+              ? 'Goon · Штурмовик'
+              : role === 'goon_support'
+                ? 'Goon · Пулемётчик'
+                : role === 'goon_marksman'
+                  ? 'Goon · Снайпер'
+                  : faction === 'black'
+                    ? 'Чёрный рейдер'
                     : faction === 'snipers'
                       ? 'Снайпер'
                       : tier === 'elite'
@@ -2293,7 +2317,7 @@ export class Bandits {
     this.glintMat.dispose();
   }
 
-  private pickStreetWeapon(faction: FactionId): { weapon: ItemId; isGun: boolean; mods: ModId[] } {
+  private pickStreetWeapon(faction: FactionId, role: BotRole = 'regular'): { weapon: ItemId; isGun: boolean; mods: ModId[] } {
     const simpleGuns: readonly BanditGunId[] = ['pistol_g17', 'pistol_m1911', 'shotgun_pump'];
     if (faction === 'scavs') {
       const isGun = Math.random() < 0.72;
@@ -2301,39 +2325,44 @@ export class Bandits {
       return { weapon, isGun, mods: [] };
     }
     const pool: readonly BanditGunId[] =
-      faction === 'bear'
-        ? ['rifle_ak', 'shotgun_pump']
-        : faction === 'usec'
-          ? ['rifle_m4a1', 'shotgun_pump']
+      faction === 'aegis'
+        ? ['rifle_ak']
+        : faction === 'valkyrie'
+          ? ['rifle_m4a1']
           : faction === 'black'
             ? ['rifle_ak', 'rifle_m4a1']
             : ['rifle_m4a1', 'rifle_ak'];
     const weapon = pool[Math.floor(Math.random() * pool.length)];
-    return { weapon, isGun: true, mods: rollMods(weapon, faction, 'regular') };
+    return { weapon, isGun: true, mods: rollMods(weapon, faction, role) };
   }
 
   private trySpawnSquad(px: number, pz: number, playerArmed: boolean, room: number): void {
     const roll = Math.random();
-    const faction: FactionId =
+    let faction: FactionId =
       playerArmed
         ? roll < 0.25
           ? 'black'
           : roll < 0.53
-            ? 'bear'
+            ? 'aegis'
             : roll < 0.80
-              ? 'usec'
+              ? 'valkyrie'
               : 'scavs'
         : roll < 0.12
           ? 'black'
           : roll < 0.30
-            ? 'bear'
+            ? 'aegis'
             : roll < 0.48
-              ? 'usec'
+              ? 'valkyrie'
               : 'scavs';
 
-    const wantSize = faction === 'scavs' ? (Math.random() < 0.55 ? 2 : 1) : faction === 'black' ? 2 : Math.random() < 0.55 ? 3 : 2;
+    // Aegis Bio & Valkyrie Corp always deploy strictly in 3-man Goons squads.
+    if ((faction === 'aegis' || faction === 'valkyrie') && room < 3) {
+      faction = 'scavs';
+    }
+    const wantSize = faction === 'aegis' || faction === 'valkyrie' ? 3 : faction === 'scavs' ? (Math.random() < 0.55 ? 2 : 1) : 2;
     const count = Math.max(1, Math.min(room, wantSize));
     const squadId = this.nextSquadId++;
+    const corpRoles: readonly BotRole[] = ['goon_assault', 'goon_support', 'goon_marksman'];
 
     for (let attempt = 0; attempt < 8; attempt++) {
       const ang = Math.random() * Math.PI * 2;
@@ -2356,8 +2385,9 @@ export class Bandits {
         const my = this.w.groundY(mx, mz, sy);
         _v2.set(mx, my, mz);
         this.w.resolveCircle(_v2, 0.45);
-        const gear = this.pickStreetWeapon(faction);
-        this.spawnBot(_v2.x, my, _v2.z, faction, 'street', gear.weapon, gear.isGun, gear.mods, { role: 'regular', squadId });
+        const role: BotRole = faction === 'aegis' || faction === 'valkyrie' ? corpRoles[m % 3] : 'regular';
+        const gear = this.pickStreetWeapon(faction, role);
+        this.spawnBot(_v2.x, my, _v2.z, faction, 'street', gear.weapon, gear.isGun, gear.mods, { role, squadId });
       }
       return;
     }
@@ -2378,22 +2408,13 @@ export class Bandits {
     _v1.set(sx, sy, sz);
     this.w.resolveCircle(_v1, 0.45);
 
-    const faction: FactionId = playerArmed
-      ? Math.random() < 0.4
-        ? Math.random() < 0.5
-          ? 'bear'
-          : 'usec'
-        : 'scavs'
-      : Math.random() < 0.15
-        ? 'bear'
-        : 'scavs';
+    // Keep Aegis Bio & Valkyrie Corp strictly in 3-man squads; solo indoor ambushers are Scavs or Black Raiders.
+    const faction: FactionId = playerArmed ? (Math.random() < 0.25 ? 'black' : 'scavs') : 'scavs';
     const isGun = isAmbusher ? true : faction !== 'scavs' ? true : Math.random() < 0.72;
     const gear = isGun
-      ? faction === 'bear'
-        ? { weapon: 'rifle_ak' as ItemId, mods: rollMods('rifle_ak', faction, 'regular') }
-        : faction === 'usec'
-          ? { weapon: 'rifle_m4a1' as ItemId, mods: rollMods('rifle_m4a1', faction, 'regular') }
-          : { weapon: (Math.random() < 0.55 ? 'shotgun_pump' : 'pistol_g17') as ItemId, mods: [] as ModId[] }
+      ? faction === 'black'
+        ? { weapon: (Math.random() < 0.5 ? 'rifle_ak' : 'rifle_m4a1') as ItemId, mods: rollMods('rifle_ak', faction, 'regular') }
+        : { weapon: (Math.random() < 0.55 ? 'shotgun_pump' : 'pistol_g17') as ItemId, mods: [] as ModId[] }
       : { weapon: BANDIT_MELEE[Math.floor(Math.random() * BANDIT_MELEE.length)] as ItemId, mods: [] as ModId[] };
 
     const bot = this.spawnBot(_v1.x, sy, _v1.z, faction, 'indoor', gear.weapon, isGun, gear.mods, {
@@ -2554,9 +2575,11 @@ export class Bandits {
                 ? 290
                 : faction === 'snipers'
                   ? 260
-                  : faction === 'bear' || faction === 'usec' || faction === 'pmc'
-                    ? 250
-                    : 180;
+                  : faction === 'aegis' || faction === 'valkyrie'
+                    ? 300
+                    : faction === 'pmc'
+                      ? 250
+                      : 180;
     const builtLoot = buildBanditLootAndCorpse(faction, role, look, worn, tint, weapon, isGun, mods);
     const wornDirt: Partial<Record<WearSlot, number>> = {};
     for (const slot of WEAR_SLOTS) {
@@ -2566,8 +2589,8 @@ export class Bandits {
 
     const initYaw = Math.random() * Math.PI * 2;
     const isProTurn =
-      faction === 'bear' ||
-      faction === 'usec' ||
+      faction === 'aegis' ||
+      faction === 'valkyrie' ||
       faction === 'pmc' ||
       faction === 'black' ||
       faction === 'boss' ||
@@ -2807,9 +2830,9 @@ export class Bandits {
         ? 0x262930
         : b.faction === 'boss' && b.role === 'boss'
           ? 0xa86460
-          : b.faction === 'bear'
+          : b.faction === 'aegis'
             ? 0xced6c0
-            : b.faction === 'usec'
+            : b.faction === 'valkyrie'
               ? 0xc4ccd4
               : 0xffffff;
 
