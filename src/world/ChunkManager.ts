@@ -68,8 +68,10 @@ export class ChunkManager {
   ) {
     this.radius = radius;
     const count = Math.max(1, Math.min(maxWorkers, (navigator.hardwareConcurrency || 2) - 1));
+    const modelsBase = new URL(`${import.meta.env.BASE_URL}models/`, window.location.href).href;
     for (let n = 0; n < count; n++) {
       const w = new Worker(new URL('./gen/chunkWorker.ts', import.meta.url), { type: 'module' });
+      w.postMessage({ type: 'init', modelsBase } satisfies WorkerRequest);
       w.onmessage = (e: MessageEvent<WorkerResponse>) => {
         this.inFlight[n]--;
         this.ready.push(e.data);
@@ -219,7 +221,7 @@ export class ChunkManager {
     this.post({ type: 'interior', seed: this.layout.seed, building, focus });
   }
 
-  private post(msg: WorkerRequest): void {
+  private post(msg: Exclude<WorkerRequest, { type: 'init' }>): void {
     msg.lang = getLang();
     let best = 0;
     for (let w = 1; w < this.workers.length; w++) if (this.inFlight[w] < this.inFlight[best]) best = w;

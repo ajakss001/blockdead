@@ -7,18 +7,32 @@ import { loadModelLibrary } from '../models';
 import { setModelLibrary } from '../props/car';
 
 export type WorkerRequest =
+  | { type: 'init'; modelsBase: string }
   | { type: 'chunk'; seed: number; i: number; j: number; bodies: BodyMode; lang?: Lang }
   | { type: 'interior'; seed: number; building: BuildingDesc; focus: number; lang?: Lang };
 export type WorkerResponse = ({ type: 'chunk' } & ChunkData) | ({ type: 'interior' } & InteriorData);
 
 let layout: WorldLayout | null = null;
-// Vehicle and prop models; chunks wait for them (once), then fall back to procedural if absent.
-const models = loadModelLibrary(new URL(`${import.meta.env.BASE_URL}models/`, self.location.origin).href).then(setModelLibrary);
+// Vehicle and prop models; workers receive the resolved page-relative base URL on init.
+let models: Promise<void> | null = null;
+function ensureModels(baseUrl?: string): Promise<void> {
+  if (!models) {
+    const fallback = self.location.pathname.includes('/assets/')
+      ? new URL('../models/', self.location.href).href
+      : new URL(`${import.meta.env.BASE_URL}models/`, self.location.origin).href;
+    models = loadModelLibrary(baseUrl || fallback).then(setModelLibrary);
+  }
+  return models;
+}
 
 /** Generation off the main thread: geometry is built here, only typed arrays cross over. */
 self.onmessage = async (e: MessageEvent<WorkerRequest>) => {
-  await models;
   const req = e.data;
+  if (req.type === 'init') {
+    void ensureModels(req.modelsBase);
+    return;
+  }
+  await ensureModels();
   if (req.lang) setLang(req.lang);
   if (!layout || layout.seed !== req.seed) layout = new WorldLayout(req.seed);
   const data: WorkerResponse =
